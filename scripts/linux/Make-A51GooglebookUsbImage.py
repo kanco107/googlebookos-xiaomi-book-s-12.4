@@ -1,0 +1,761 @@
+#!/usr/bin/env python3
+"""Repack GooglebookOS v1.0.2 generic 8 GiB Android 17 image for Xiaomi Book S 12.4 (a51).
+
+Strictly external-USB bring-up image:
+  - Keeps stock Android 17 mica 286.R2 partitions (super, metadata, misc, userdata) verbatim.
+  - Renames GPT partition 4 to A51ESP and installs our Book S GRUB 2.12,
+    v7 6.18.60-a51-android1+ kernel, sc8180x-xiaomi-book-12.4.dtb, stripped
+    6.18.60-a51 modules, and Book S vendor firmware (qcdxkmsuc8180.mbn,
+    a680_sqe.fw, a680_gmu.bin, ADSP/CDSP/SLPI/MPSS/WLAN/Venus).
+  - Adapts init / prepare-native-ssd / prepare-native-gpu / touch-services for
+    Book S (USB PHY preload, DSI + LPG backlight + Adreno 680, i2c-hid touch,
+    strict USB-only partition matching so internal NVMe is never touched).
+"""
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import uuid
+import zlib
+
+WORK = Path(os.environ.get("WORK", os.path.expanduser("~/work/a51")))
+PROJ = Path(os.environ.get("PROJ", str(Path(__file__).resolve().parents[2])))
+DONOR_IMG = WORK / "donor-generic/generic.img"
+DONOR_ESP = WORK / "donor-generic/esp"
+KERNEL_OUT = WORK / "out/kernel"
+GRUB_BLD = WORK / "out/grub"
+FW_DROPIN = PROJ / "artifacts/firmware-dropin/qcom"
+OUT_DIR = WORK / "out/googlebookos"
+OUT_IMG = OUT_DIR / "a51-googlebookos-usb.img"
+STAGE_INITRAMFS = WORK / "build/a51-android-initramfs"
+STAGE_MODS = WORK / "build/a51-stripped-mods"
+
+A51_PREPARE_SSD = r"""#!/bin/busybox sh
+# Xiaomi Book S 12.4 (a51) external-USB image discovery.
+# Strictly matches external USB media carrying A51ESP + A51-IMAGE.txt.
+# Never opens or mounts internal NVMe when gbos.storage=usb.
+echo "A51: loading USB host PHY modules..."
+for m in typec phy-qcom-qmp-combo phy-qcom-snps-femto-v2 qcom-refgen-regulator; do
+    modprobe "$m" >> /logs/module-load.txt 2>&1 || true
+done
+sleep 2
+
+ssd_disk=
+probe=/run/a51-image-probe
+mkdir -p "$probe" /media/esp /dev/block/by-name /dev/mapper
+for attempt in $(seq 1 45); do
+    matches=
+    for p in /sys/class/block/*; do
+        [ -f "$p/partition" ] || continue
+        resolved=$(readlink -f "$p")
+        case "$resolved" in
+            */usb[0-9]*/*) ;;
+            */nvme/*) grep -q 'gbos.storage=nvme' /proc/cmdline || continue ;;
+            *) continue ;;
+        esac
+        partname=
+        while IFS= read -r line; do
+            case "$line" in PARTNAME=*) partname=${line#PARTNAME=} ;; esac
+        done < "$p/uevent"
+        [ "$partname" = A51ESP ] || continue
+        dev=/dev/${p##*/}
+        mount -t vfat -o ro "$dev" "$probe" 2>/dev/null || continue
+        valid=0
+        if grep -qx 'A51_GOOGLEBOOK_IMAGE=1' "$probe/A51-IMAGE.txt" 2>/dev/null; then
+            valid=1
+        fi
+        umount "$probe" 2>/dev/null || fail image-probe-unmount
+        [ "$valid" = 1 ] || continue
+        parent=${resolved%/*}; parent=${parent##*/}
+        matches="$matches $parent:${p##*/}"
+    done
+    set -- $matches
+    [ "$#" -le 1 ] || fail ambiguous-boot-source
+    if [ "$#" = 1 ]; then
+        parent=${1%%:*}
+        espdev=/dev/${1#*:}
+        ssd_disk=/dev/$parent
+        break
+    fi
+    sleep 1
+done
+[ -n "$ssd_disk" ] || fail boot-source-disk-not-found
+ssd_part=$ssd_disk
+case "$ssd_disk" in *[0-9]) ssd_part=${ssd_disk}p ;; esac
+
+for p in /sys/class/block/*; do
+    [ -f "$p/partition" ] || continue
+    resolved=$(readlink -f "$p")
+    owner=${resolved%/*}; owner=${owner##*/}
+    [ "$owner" = "$parent" ] || continue
+    partname=
+    while IFS= read -r line; do
+        case "$line" in PARTNAME=*) partname=${line#PARTNAME=} ;; esac
+    done < "$p/uevent"
+    [ -n "$partname" ] || continue
+    ln -sf "/dev/${p##*/}" "/dev/block/by-name/$partname"
+    if [ "$partname" = A51ESP ]; then
+        ln -sf "/dev/${p##*/}" "/dev/block/by-name/SQ2PROBE"
+    fi
+done
+for req in super metadata misc userdata A51ESP; do
+    [ -e "/dev/block/by-name/$req" ] || fail "missing-partition-$req"
+done
+mount -t vfat -o sync "$espdev" /media/esp || fail image-ESP-mount
+echo "$ssd_disk" > /run/sq2-ssd-device
+mkdir -p /media/esp/a51-logs 2>/dev/null || true
+echo "A51_BOOT_SOURCE_SELECTED disk=$ssd_disk esp=$espdev" | tee /media/esp/a51-logs/01-ssd-ok.txt
+sync
+"""
+
+A51_PREPARE_GPU = r"""#!/bin/busybox sh
+# Preserve Book S (a51) firmware and bring up DSI + LPG backlight + Adreno 680.
+set -eu
+target=${1:-/newroot}
+case "$target" in /newroot|/android) ;; *) exit 2 ;; esac
+test -d "$target/debug_ramdisk"
+dest=$target/debug_ramdisk/sq2-firmware
+mkdir -p "$dest"
+cp -a /lib/firmware/. "$dest/"
+for name in a680_sqe.fw a680_gmu.bin XIAOMI/BOOK124/qcdxkmsuc8180.mbn; do
+    test -f "$dest/qcom/$name"
+done
+printf %s /debug_ramdisk/sq2-firmware > /sys/module/firmware_class/parameters/path
+for module in dispcc-sm8250 leds-qcom-lpg panel-himax-hx83121a msm; do
+    timeout 25 modprobe "$module" || true
+done
+for attempt in $(seq 1 15); do
+    [ -c /dev/dri/renderD128 ] && break
+    sleep 1
+done
+ls -l /dev/dri || true
+for connector in /sys/class/drm/card*-DSI-* /sys/class/drm/card*-eDP-*; do
+    [ -f "$connector/status" ] || continue
+    echo "CONNECTOR=$connector"
+    cat "$connector/status" "$connector/modes" 2>/dev/null || true
+done
+test -c /dev/dri/renderD128
+# Trigger Book S I2C-HID touchscreen AFTER display_panel is registered (panel follower).
+/bin/touch-services || true
+echo 'A51_GPU_DRIVER_READY'
+"""
+
+A51_TOUCH_SERVICES = r"""#!/bin/busybox sh
+# Xiaomi Book S 12.4 uses I2C-HID (Himax HIMX1234 on &i2c1 / i2c-qcom-geni),
+# PM8941 pwrkey/resin (power + volume down), and gpio-keys (volume up + lid).
+mkdir -p /logs
+for m in qcom-geni-se i2c-qcom-geni i2c-hid i2c-hid-of hid-multitouch pm8941-pwrkey gpio_keys; do
+    modprobe "$m" >> /logs/touch-service.txt 2>&1 || true
+done
+echo "A51_I2C_HID_TOUCH_AND_KEYS_LOADED" >> /logs/touch-service.txt
+exit 0
+"""
+
+
+def run(cmd, **kw):
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def parse_all_cpio_into_dir(gz_path, dst_dir):
+    """Extract ALL concatenated cpio newc archives inside a .cpio.gz file."""
+    dst = Path(dst_dir)
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    with gzip.open(gz_path, "rb") as f:
+        data = f.read()
+    off = 0
+    count = 0
+    while off + 110 <= len(data):
+        if data[off:off+6] == b"\x00\x00\x00\x00\x00\x00":
+            off = (off + 4) & ~3
+            continue
+        if data[off:off+6] not in (b"070701", b"070702"):
+            nxt = data.find(b"070701", off + 1)
+            if nxt < 0:
+                break
+            off = nxt
+            continue
+        mode = int(data[off+14:off+22], 16)
+        filesize = int(data[off+54:off+62], 16)
+        namesize = int(data[off+94:off+102], 16)
+        name = data[off+110:off+110+namesize-1].decode("utf-8", "surrogateescape")
+        body_off = (off + 110 + namesize + 3) & ~3
+        body = data[body_off:body_off+filesize]
+        off = (body_off + filesize + 3) & ~3
+        if name == "TRAILER!!!" or name in (".", ""):
+            continue
+        name = name.lstrip("/")
+        target = dst / name
+        ftype = mode & 0o170000
+        perm = mode & 0o7777
+        if ftype == 0o040000:
+            target.mkdir(parents=True, exist_ok=True)
+            os.chmod(target, perm or 0o755)
+        elif ftype == 0o120000:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            link_target = body.split(b"\x00", 1)[0].decode("utf-8", "surrogateescape")
+            os.symlink(link_target, target)
+        elif ftype == 0o100000:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            target.write_bytes(body)
+            os.chmod(target, perm)
+        # Skip device nodes (mknod needs root; init creates them or devtmpfs provides them)
+        count += 1
+    print(f"Extracted {count} entries from {gz_path} into {dst}")
+
+
+def stage_stripped_modules():
+    krel = (KERNEL_OUT / "kernelrelease").read_text().strip()
+    src = KERNEL_OUT / "modules/lib/modules" / krel
+    if STAGE_MODS.exists():
+        shutil.rmtree(STAGE_MODS)
+    dst = STAGE_MODS / "lib/modules" / krel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dst, symlinks=True)
+    # Strip debug symbols from .ko files so initramfs stays compact (<200 MiB)
+    kos = list(dst.rglob("*.ko"))
+    print(f"Stripping {len(kos)} kernel modules for {krel}...")
+    strip_bin = shutil.which("llvm-strip") or shutil.which("aarch64-linux-gnu-strip")
+    assert strip_bin, "No strip binary found"
+    for i in range(0, len(kos), 200):
+        subprocess.run([strip_bin, "--strip-unneeded", *[str(p) for p in kos[i:i+200]]], check=True)
+    subprocess.run(["depmod", "-b", str(STAGE_MODS), krel], check=False)
+    total = sum(p.stat().st_size for p in kos)
+    print(f"Stripped modules size: {total / 1048576:.1f} MiB")
+    return krel, dst
+
+
+def patch_initramfs(root: Path, krel: str, mods_src: Path):
+    # 1. Replace kernel modules
+    old_mods = root / "lib/modules"
+    if old_mods.exists():
+        shutil.rmtree(old_mods)
+    old_mods.mkdir(parents=True)
+    shutil.copytree(mods_src, old_mods / krel, symlinks=True)
+
+    # 2. Inject Book S vendor firmware + donor Venus firmware
+    fw_qcom = root / "lib/firmware/qcom"
+    fw_qcom.mkdir(parents=True, exist_ok=True)
+    for item in FW_DROPIN.rglob("*"):
+        rel = item.relative_to(FW_DROPIN)
+        dest = fw_qcom / rel
+        if item.is_dir():
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dest)
+    donor_venus = DONOR_ESP / "firmware/qcom/venus-5.2/venus.mbn"
+    if donor_venus.is_file():
+        (fw_qcom / "venus-5.2").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(donor_venus, fw_qcom / "venus-5.2/venus.mbn")
+    # Book S Wi-Fi (ath10k_snoc / WCN3990 + pd-mapper):
+    # 1) Provide lowercase wlanmdsp.mbn alongside Windows uppercase WLANMDSP.MBN
+    # 2) Provide SC8180X PD-mapper *.jsn descriptors in qcom/XIAOMI/BOOK124/
+    book124_fw = fw_qcom / "XIAOMI/BOOK124"
+    wlan_upper = book124_fw / "WLANMDSP.MBN"
+    if wlan_upper.is_file():
+        shutil.copy2(wlan_upper, book124_fw / "wlanmdsp.mbn")
+        wcn_dir = root / "lib/firmware/ath10k/WCN3990/hw1.0"
+        wcn_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(wlan_upper, wcn_dir / "wlanmdsp.mbn")
+    sq2_fw = fw_qcom / "msft/surface/pro-x-sq2"
+    if sq2_fw.is_dir():
+        for jsn in sq2_fw.glob("*.jsn"):
+            dst_jsn = book124_fw / jsn.name
+            if not dst_jsn.exists():
+                shutil.copy2(jsn, dst_jsn)
+    # Book S signed Venus firmware (qcvss8180.mbn) -> also mirror to venus-5.4/venus.mbn
+    qcvss = book124_fw / "qcvss8180.mbn"
+    if qcvss.is_file():
+        (fw_qcom / "venus-5.4").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(qcvss, fw_qcom / "venus-5.4/venus.mbn")
+    # Book S SLPI sensor registry configs (ICM4x6xx / LSM6DSO IMU + STK3A5X ALS + socinfo)
+    sens_dropin = PROJ / "artifacts/firmware-dropin/sensors-a51"
+    sens_cfg_dst = root / "etc/spx-sensors/rpc-root/sensors/config"
+    sens_soc_dst = root / "etc/spx-sensors/rpc-root/socinfo"
+    if sens_dropin.is_dir() and sens_cfg_dst.is_dir():
+        shutil.rmtree(sens_cfg_dst)
+        shutil.copytree(sens_dropin, sens_cfg_dst)
+        if sens_soc_dst.is_symlink() or sens_soc_dst.exists():
+            if sens_soc_dst.is_dir() and not sens_soc_dst.is_symlink():
+                shutil.rmtree(sens_soc_dst)
+            else:
+                sens_soc_dst.unlink()
+        sens_soc_dst.mkdir(parents=True, exist_ok=True)
+        for sf in ("hw_platform", "platform_subtype", "platform_subtype_id", "platform_version", "soc_id", "revision"):
+            src_sf = sens_dropin / sf
+            if src_sf.is_file():
+                shutil.copy2(src_sf, sens_soc_dst / sf)
+        # Rotate accelerometer axes to match ORIENTATION_90 landscape display:
+        # verified on Book S 12.4 hardware (flipped 180 deg from initial 90-deg pass).
+        import json as _json
+        for jname, mapping in (
+            ("8180_icm4x6xx_0.json", {"x": "+y", "y": "-x", "z": "+z"}),
+            ("8180_cls_lsm6dso_display.json", {"x": "-y", "y": "-x", "z": "-z"}),
+        ):
+            jp = sens_cfg_dst / jname
+            if jp.is_file():
+                jdata = _json.loads(jp.read_text())
+                for k, v in jdata.items():
+                    if isinstance(v, dict) and ".orient" in v:
+                        for ax, val in mapping.items():
+                            if ax in v[".orient"] and isinstance(v[".orient"][ax], dict):
+                                v[".orient"][ax]["data"] = val
+                jp.write_text(_json.dumps(jdata, indent=2) + "\n")
+        print(f"Installed Book S SLPI sensor configs + socinfo + 90-deg orient fix into {sens_cfg_dst}")
+
+    # 3. Replace Book S boot helpers
+    (root / "bin/prepare-native-ssd").write_text(A51_PREPARE_SSD)
+    os.chmod(root / "bin/prepare-native-ssd", 0o755)
+    (root / "bin/prepare-native-gpu").write_text(A51_PREPARE_GPU)
+    os.chmod(root / "bin/prepare-native-gpu", 0o755)
+    (root / "bin/touch-services").write_text(A51_TOUCH_SERVICES)
+    os.chmod(root / "bin/touch-services", 0o755)
+
+    # 3b. Patch libsdedrm.so DRMConnector::GetInfo() so mainline DSI (16) is treated
+    # as primary video-mode panel just like Surface Pro X eDP (14).
+    sdedrm_so = root / "etc/sq2-qti-system/root/lib64/sq2-qti-display/libsdedrm.so"
+    assert sdedrm_so.is_file(), f"Missing {sdedrm_so}"
+    so_bytes = sdedrm_so.read_bytes()
+    # 29744: cmp w8, #0xe (eDP=14); str q0, [x19]; b.ne +0x10; mov w8, #1; str wzr, [x19, #0x40]; strb w8, [x19, #0x44]
+    old_seq = bytes.fromhex("1f3900716002803d81000054280080527f4200b968120139")
+    new_seq = bytes.fromhex("1f4100716002803d81000054280080527f4200b968120139")
+    assert so_bytes.count(old_seq) == 1, f"Unexpected DRMConnector::GetInfo eDP check count: {so_bytes.count(old_seq)}"
+    sdedrm_so.write_bytes(so_bytes.replace(old_seq, new_seq, 1))
+    print("Patched libsdedrm.so: DRMConnector::GetInfo primary check eDP(14) -> DSI(16)")
+
+    # 3c. Patch bin/apply-device-info for Xiaomi Book S 12.4 landscape default + branding
+    dev_info = root / "bin/apply-device-info"
+    if dev_info.is_file():
+        di = dev_info.read_text()
+        di = di.replace("=Surface Pro X", "=Xiaomi Book S 12.4")
+        di = di.replace("ro.product.product.model=Surface Pro X", "ro.product.product.model=Xiaomi Book S 12.4")
+        di = di.replace("=Microsoft", "=Xiaomi")
+        di = di.replace("ro.soc.model=Microsoft SQ2", "ro.soc.model=Snapdragon 8cx Gen 2")
+        di = di.replace("Microsoft Surface Pro X (poipu) / Microsoft SQ2", "Xiaomi Book S 12.4 (a51) / Snapdragon 8cx Gen 2")
+        density_line = "        printf '\\n# Default UI density; per-user display settings can override it.\\nro.sf.lcd_density=%s\\n' \"$density\" >> \"$target\""
+        assert density_line in di, "missing lcd_density anchor in apply-device-info"
+        di = di.replace(
+            density_line,
+            density_line + "\n        printf '\\n# Book S 12.4 panel is physically 1600x2560 portrait; default to landscape.\\nro.surface_flinger.primary_display_orientation=ORIENTATION_90\\n' >> \"$target\"",
+        )
+        dev_info.write_text(di)
+        os.chmod(dev_info, 0o755)
+        print("Patched bin/apply-device-info: Xiaomi Book S 12.4 + ORIENTATION_90 landscape")
+
+    # 3d. Install Himax HIMX1234 (4858:121a) IDC so touch axes align with ORIENTATION_90 landscape
+    qti_root = root / "etc/sq2-qti-system/root"
+    qti_list = root / "etc/sq2-qti-system/INSTALL_FILES"
+    if qti_root.is_dir() and qti_list.is_file():
+        idc_rel = "usr/idc/Vendor_4858_Product_121a.idc"
+        idc_dst = qti_root / idc_rel
+        idc_dst.parent.mkdir(parents=True, exist_ok=True)
+        idc_dst.write_text(
+            "# Xiaomi Book S 12.4 (a51) Himax HIMX1234 I2C-HID touchscreen\n"
+            "# Physical panel is 1600x2560 portrait; display installOrientation=ROTATION_90.\n"
+            "device.internal = 1\n"
+            "touch.deviceType = touchScreen\n"
+            "touch.orientationAware = 1\n"
+            "touch.orientation = ORIENTATION_90\n"
+        )
+        os.chmod(idc_dst, 0o644)
+        files_txt = qti_list.read_text()
+        if idc_rel not in files_txt.splitlines():
+            qti_list.write_text(files_txt.rstrip("\n") + "\n" + idc_rel + "\n")
+        print(f"Installed {idc_rel} into vendor overlay")
+
+    # 3e. Adapt audio-speaker-route and audio-microphone-route for Book S 12.4
+    for audio_bin in ("bin/audio-speaker-route", "bin/audio-microphone-route"):
+        ap = root / audio_bin
+        if ap.is_file():
+            txt = ap.read_text()
+            if "Surface-Pro-X" in txt:
+                txt = txt.replace("Surface-Pro-X", "Xiaomi Book 12.4")
+            if audio_bin == "bin/audio-microphone-route":
+                # Keep both SLIM TX0 and SLIM TX1 enabled so Android's 2-channel AudioIn_1E
+                # stays clock-locked at 48 kHz (rate=1.00001), and feed the louder DMIC1
+                # into both DEC0 and DEC1 at +4 dB (88).
+                txt = """#!/bin/busybox sh
+# Xiaomi Book S 12.4 (a51): WCD9340 DMIC1 -> DEC0/1 -> SLIM TX0/1 -> MultiMedia2 (card0/dev1).
+set -eu
+export PATH=/bin:/sbin
+grep -q 'Xiaomi Book 12.4' /proc/asound/cards
+mix() { tinymix -D 0 set "$@"; }
+case "${1:-enable}" in
+enable)
+    mix 'MultiMedia2 Mixer SLIMBUS_0_TX' 1
+    mix 'AIF1_CAP Mixer SLIM TX0' 1
+    mix 'AIF1_CAP Mixer SLIM TX1' 1
+    mix 'CDC_IF TX0 MUX' DEC0
+    mix 'CDC_IF TX1 MUX' DEC1
+    mix 'ADC MUX0' DMIC
+    mix 'ADC MUX1' DMIC
+    mix 'DMIC MUX0' DMIC1
+    mix 'DMIC MUX1' DMIC1
+    mix 'DEC0 Volume' 84
+    mix 'DEC1 Volume' 84
+    ;;
+disable)
+    mix 'DMIC MUX0' ZERO
+    mix 'DMIC MUX1' ZERO
+    mix 'CDC_IF TX0 MUX' ZERO
+    mix 'CDC_IF TX1 MUX' ZERO
+    mix 'AIF1_CAP Mixer SLIM TX0' 0
+    mix 'AIF1_CAP Mixer SLIM TX1' 0
+    mix 'MultiMedia2 Mixer SLIMBUS_0_TX' 0
+    ;;
+*) exit 2;;
+esac
+"""
+            ap.write_text(txt)
+            os.chmod(ap, 0o755)
+            print(f"Patched {audio_bin}: Xiaomi Book 12.4")
+
+    # 3e2. Patch etc/sq2-audio/audio-hal so StreamPrimary capture also uses synchronous
+    # StreamAlsa::start/transfer (proxy_read_with_retries) instead of StreamAlsaMonoPipe,
+    # eliminating periodic 4096-frame (85 ms) silence insertions every ~680 ms.
+    audio_hal = root / "etc/sq2-audio/audio-hal"
+    if audio_hal.is_file():
+        ah = audio_hal.read_bytes()
+        # 0xd1a7c..0xd1a88: mov x0,x19; ldrb w8,[x19,#0x84]; cbz w8,+0x70 -> b +0x70
+        old_start = bytes.fromhex("e00313aa6812423988030034060b0094")
+        new_start = bytes.fromhex("e00313aa681242391c000014060b0094")
+        # 0xd1bc8..0xd1bd8: mov x0,x19; mov x3,x20; ldrb w8,[x19,#0x84]; cbz w8,+0x330 -> b +0x330
+        old_xfer = bytes.fromhex("e00313aae30314aa6812423988190034")
+        new_xfer = bytes.fromhex("e00313aae30314aa68124239cc000014")
+        assert ah.count(old_start) == 1, f"Unexpected audio-hal start match count: {ah.count(old_start)}"
+        assert ah.count(old_xfer) == 1, f"Unexpected audio-hal transfer match count: {ah.count(old_xfer)}"
+        ah = ah.replace(old_start, new_start, 1).replace(old_xfer, new_xfer, 1)
+        audio_hal.write_bytes(ah)
+        os.chmod(audio_hal, 0o755)
+        print("Patched etc/sq2-audio/audio-hal: synchronous ALSA capture (bypass MonoPipe)")
+
+    # 3f. Adapt spx-sensors-boot and spx-sensors-stage for Book S SLPI + built-in QCOM_FASTRPC
+    sb = root / "bin/spx-sensors-boot"
+    if sb.is_file():
+        sb.write_text(
+            "#!/bin/busybox sh\n"
+            "set -eu\n"
+            "export PATH=/bin:/sbin\n"
+            "case \" $(cat /proc/cmdline) \" in *' spx.sensors=0 '*|*' sq2.rescue=1 '*) exit 0;; esac\n"
+            "grep -q 'xiaomi,book-12.4' /sys/firmware/devicetree/base/compatible || exit 0\n"
+            "for m in i2c-qcom-geni industrialio qcom_common qcom_q6v5 mdt_loader qcom_pil_info qcom_q6v5_pas; do\n"
+            "    modprobe \"$m\" 2>/dev/null || true\n"
+            "done\n"
+            "echo A51_SENSORS_BOOT_OK\n"
+        )
+        os.chmod(sb, 0o755)
+        print("Patched bin/spx-sensors-boot for Book S SLPI + QCOM_FASTRPC")
+    ss = root / "bin/spx-sensors-stage"
+    if ss.is_file():
+        sst = ss.read_text().replace("microsoft,surface-pro-x", "xiaomi,book-12.4")
+        sst = sst.replace('    ln -s /sys/devices/soc0 "$source/rpc-root/socinfo"\n', "")
+        ss.write_text(sst)
+        os.chmod(ss, 0o755)
+        print("Patched bin/spx-sensors-stage for Book S (with real socinfo dir)")
+
+    # 4. Patch /init for Book S (fail-safe logging, bypass NVMe-exists fail on USB boot, drop Surface modules)
+    init_p = root / "init"
+    init_s = init_p.read_text()
+    old_fail = 'fail() { echo "SQ2_NATIVE_PREP_FAILED: $*"; sync; while true; do setsid cttyhack /bin/sh; sleep 1; done; }'
+    new_fail = (
+        'fail() { '
+        'echo "SQ2_NATIVE_PREP_FAILED: $*"; '
+        'mkdir -p /tmp/esp_fail 2>/dev/null || true; '
+        'if [ ! -f /media/esp/A51-IMAGE.txt ]; then '
+        'for d in /dev/sd[a-z]4 /dev/sd[a-z]1; do [ -b "$d" ] && mount -t vfat -o rw "$d" /tmp/esp_fail 2>/dev/null && [ -f /tmp/esp_fail/A51-IMAGE.txt ] && break; umount /tmp/esp_fail 2>/dev/null || true; done; '
+        'fi; '
+        'for t in /media/esp /tmp/esp_fail; do '
+        'if [ -f "$t/A51-IMAGE.txt" ]; then '
+        'mkdir -p "$t/a51-logs" 2>/dev/null || true; '
+        'echo "FAIL: $*" > "$t/a51-logs/FAIL.txt" 2>/dev/null || true; '
+        'cp -a /logs/. "$t/a51-logs/" 2>/dev/null || true; '
+        'dmesg > "$t/a51-logs/dmesg-fail.txt" 2>&1 || true; '
+        'ls -la /dev/sd* /sys/class/block > "$t/a51-logs/block-fail.txt" 2>&1 || true; '
+        'sync; '
+        'fi; done; '
+        'while true; do setsid cttyhack /bin/sh; sleep 1; done; }\n'
+        'a51_early_log() { '
+        'mkdir -p /tmp/esp_early 2>/dev/null || true; '
+        'for i in 1 2 3 4 5; do '
+        'for d in /dev/sd[a-z]4 /dev/sd[a-z]1; do '
+        '[ -b "$d" ] || continue; '
+        'mount -t vfat -o rw "$d" /tmp/esp_early 2>/dev/null || continue; '
+        'if [ -f /tmp/esp_early/A51-IMAGE.txt ]; then '
+        'mkdir -p /tmp/esp_early/a51-logs 2>/dev/null || true; '
+        'dmesg > /tmp/esp_early/a51-logs/00-early-dmesg.txt 2>&1 || true; '
+        'ls -la /dev/sd* /sys/class/block > /tmp/esp_early/a51-logs/00-early-block.txt 2>&1 || true; '
+        'sync; umount /tmp/esp_early 2>/dev/null || true; return 0; '
+        'fi; umount /tmp/esp_early 2>/dev/null || true; '
+        'done; sleep 1; done; }\n'
+        'a51_early_log || true'
+    )
+    if old_fail in init_s:
+        init_s = init_s.replace(old_fail, new_fail)
+    spx_typec_early = (
+        "    insmod /etc/spx-typec/phy-spx-qmp-combo.ko >> /logs/spx-typec.txt 2>&1 || fail image-usb-phy\n"
+        "    /bin/spx-typec-early >> /logs/spx-typec.txt 2>&1 || fail typec-early"
+    )
+    assert spx_typec_early in init_s, "missing spx-typec-early block in /init"
+    init_s = init_s.replace(
+        spx_typec_early,
+        "    for m in typec phy-qcom-qmp-combo phy-qcom-snps-femto-v2 qcom-refgen-regulator; do\n"
+        "        modprobe \"$m\" >> /logs/module-load.txt 2>&1 || true\n"
+        "    done",
+    )
+    nvme_guard = (
+        "if ! grep -q 'sq2.storage=nvme' /proc/cmdline; then\n"
+        "    ls /sys/class/block/nvme* >/dev/null 2>&1 && fail 'Internal NVMe was enumerated without authorization'\n"
+        "fi"
+    )
+    if nvme_guard in init_s:
+        init_s = init_s.replace(
+            nvme_guard,
+            "# Book S kernel has built-in NVMe; prepare-native-ssd restricts USB boot to USB disks only.\n"
+            "true",
+        )
+    for surf_mods in (
+        "for m in hid_multitouch surface_aggregator surface_aggregator_registry "
+        "surface_aggregator_hub surface_hid_core surface_hid spi-geni-qcom spi-hid "
+        "surface_battery surface_charger rtc-surface tun dummy; do",
+        "for m in hid_multitouch surface_hid spi-geni-qcom spi-hid "
+        "surface_battery surface_charger rtc-surface tun dummy; do",
+    ):
+        if surf_mods in init_s:
+            init_s = init_s.replace(
+                surf_mods,
+                "for m in hid_multitouch i2c-hid i2c-hid-of tun dummy; do",
+            )
+    # Defer prepare-native-ssd until line 99 (AFTER wifi-services boots ADSP/modem,
+    # which causes a one-time USB-C pmic-glink hub reset sda -> sdb on Book S).
+    early_ssd = (
+        '    if [ "$ssd" = 1 ]; then\n'
+        '        . /bin/prepare-native-ssd\n'
+        '    fi'
+    )
+    assert early_ssd in init_s, "missing early prepare-native-ssd block in /init"
+    init_s = init_s.replace(early_ssd, "    # deferred to line 99 after wifi-services USB reset")
+    # Add trace markers to A51ESP/a51-logs/trace.txt at key stages
+    for anchor, tag in (
+        ("modprobe af_key >> /logs/module-load.txt 2>&1 || fail af-key-module", "01-pre-af-key"),
+        ("qti-system-display-stage > /logs/qti-system-display.txt 2>&1 || fail qti-system-display", "02-pre-qti-display"),
+        ("if prepare-native-gpu > /logs/gpu-native-startup.txt 2>&1; then", "03-pre-gpu"),
+    ):
+        if anchor in init_s:
+            init_s = init_s.replace(
+                anchor,
+                f"[ -d /media/esp/a51-logs ] && echo '{tag}' >> /media/esp/a51-logs/trace.txt && sync\n{anchor}",
+            )
+    # Disable Surface-only lower USB / touch calibration popups for first a51 bring-up
+    for surf_line in (
+        "/bin/spx-lower-usb-boot > /logs/spx-lower-usb.txt 2>&1 &",
+        "touch-calibration-boot > /logs/touch-calibration-boot.txt 2>&1 &",
+    ):
+        init_s = init_s.replace(surf_line, "true # disabled on a51: " + surf_line)
+    # Ensure a51 boot logs are also mirrored to /media/esp/a51-android-boot.log before handoff
+    handoff_line = "exec native-handoff /newroot"
+    assert handoff_line in init_s, "missing native-handoff in /init"
+    init_s = init_s.replace(
+        handoff_line,
+        "mkdir -p /media/esp/a51-logs 2>/dev/null || true\n"
+        "cp -a /logs/. /media/esp/a51-logs/ 2>/dev/null || true\n"
+        "dmesg > /media/esp/a51-logs/dmesg-pre-android.txt 2>&1 || true\n"
+        "sync\n"
+        "( for t in 90 180 270; do "
+        "sleep 90; mkdir -p /media/esp/a51-logs 2>/dev/null || true; "
+        "dmesg > /media/esp/a51-logs/dmesg-post-${t}s.txt 2>&1 || true; "
+        "ps > /media/esp/a51-logs/ps-post-${t}s.txt 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/getprop > /media/esp/a51-logs/getprop-post-${t}s.txt 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/logcat -d -b all -t 2000 > /media/esp/a51-logs/logcat-post-${t}s.txt 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/dumpsys SurfaceFlinger --list > /media/esp/a51-logs/sf-layers-${t}s.txt 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/dumpsys activity top > /media/esp/a51-logs/act-top-${t}s.txt 2>&1 || true; "
+        "sync; done ) &\n"
+        + handoff_line,
+    )
+    init_p.write_text(init_s)
+    os.chmod(init_p, 0o755)
+
+
+def pack_initramfs(root: Path, out_gz: Path):
+    out_gz.parent.mkdir(parents=True, exist_ok=True)
+    cmd = f"cd '{root}' && find . -print0 | cpio --null -o -H newc --owner=0:0 2>/dev/null | gzip -6 > '{out_gz}'"
+    run(["bash", "-lc", cmd])
+    print(f"Packed initramfs: {out_gz} ({out_gz.stat().st_size / 1048576:.1f} MiB)")
+
+
+def patch_gpt_part4_name(img_path: Path, new_name: str = "A51ESP"):
+    """Rename GPT partition 4 (index 3) to A51ESP and recompute primary + backup GPT CRCs."""
+    size = img_path.stat().st_size
+    total_lba = size // 512
+    with img_path.open("r+b") as f:
+        f.seek(512)
+        hdr = bytearray(f.read(512))
+        assert hdr[:8] == b"EFI PART", "invalid GPT header"
+        entries_lba, num_entries, entry_size = struct.unpack_from("<QII", hdr, 72)
+        table_bytes = num_entries * entry_size
+        f.seek(entries_lba * 512)
+        table = bytearray(f.read(table_bytes))
+        pos = 3 * entry_size
+        table[pos+56:pos+128] = new_name.encode("utf-16le").ljust(72, b"\x00")
+        table_crc = zlib.crc32(table) & 0xFFFFFFFF
+
+        # Write primary table + header
+        f.seek(entries_lba * 512)
+        f.write(table)
+        struct.pack_into("<I", hdr, 88, table_crc)
+        struct.pack_into("<I", hdr, 16, 0)
+        struct.pack_into("<I", hdr, 16, zlib.crc32(hdr[:92]) & 0xFFFFFFFF)
+        f.seek(512)
+        f.write(hdr)
+
+        # Write backup table + header
+        f.seek((total_lba - 1) * 512)
+        bhdr = bytearray(f.read(512))
+        assert bhdr[:8] == b"EFI PART", "invalid backup GPT header"
+        b_entries_lba = struct.unpack_from("<Q", bhdr, 72)[0]
+        f.seek(b_entries_lba * 512)
+        f.write(table)
+        struct.pack_into("<I", bhdr, 88, table_crc)
+        struct.pack_into("<I", bhdr, 16, 0)
+        struct.pack_into("<I", bhdr, 16, zlib.crc32(bhdr[:92]) & 0xFFFFFFFF)
+        f.seek((total_lba - 1) * 512)
+        f.write(bhdr)
+
+
+def main():
+    assert DONOR_IMG.is_file(), f"Missing {DONOR_IMG}"
+    assert (KERNEL_OUT / "Image").is_file(), "Missing built a51 kernel Image"
+    assert (KERNEL_OUT / "sc8180x-xiaomi-book-12.4.dtb").is_file(), "Missing a51 DTB"
+    assert (GRUB_BLD / "grub-mkimage").is_file(), "Missing GRUB build"
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    print("== 1. Extract donor generic initramfs (all cpio members) ==")
+    parse_all_cpio_into_dir(DONOR_ESP / "EFI/SQ2Nat/initramfs.cpio.gz", STAGE_INITRAMFS)
+
+    print("== 2. Stage stripped 6.18.60-a51 modules ==")
+    krel, mods_src = stage_stripped_modules()
+
+    print("== 3. Patch initramfs for Xiaomi Book S 12.4 (a51) ==")
+    patch_initramfs(STAGE_INITRAMFS, krel, mods_src)
+
+    initramfs_gz = OUT_DIR / "initramfs.cpio.gz"
+    pack_initramfs(STAGE_INITRAMFS, initramfs_gz)
+
+    print("== 4. Assemble 1024 MiB A51ESP FAT32 image ==")
+    esp_dir = OUT_DIR / "esp"
+    if esp_dir.exists():
+        shutil.rmtree(esp_dir)
+    (esp_dir / "EFI/BOOT").mkdir(parents=True)
+    (esp_dir / "A51").mkdir(parents=True)
+
+    shutil.copy2(KERNEL_OUT / "Image", esp_dir / "A51/Image")
+    shutil.copy2(KERNEL_OUT / "sc8180x-xiaomi-book-12.4.dtb", esp_dir / "A51/sc8180x-xiaomi-book-12.4.dtb")
+    shutil.copy2(initramfs_gz, esp_dir / "A51/initramfs.cpio.gz")
+    (esp_dir / "A51-IMAGE.txt").write_text(
+        "A51_GOOGLEBOOK_IMAGE=1\n"
+        "profile=xiaomi-book-s-a51\n"
+        "android_baseline=mica-16833189-286.R2\n"
+        f"kernel_release={krel}\n"
+    )
+
+    cmdline_base = (
+        "console=tty0 loglevel=6 "
+        "clk_ignore_unused pd_ignore_unused nohibernate panic=0 "
+        "nvme_core.default_ps_max_latency_us=0 nvme_core.io_timeout=5 "
+        "gbos.device=a51 gbos.storage=usb gbos.payload=a51 "
+        "sq2.native=ssd sq2.storage=usb sq2.audio=1 sq2.vulkan=mesa "
+        "lsm=selinux enforcing=0 printk.devkmsg=on"
+    )
+    (esp_dir / "EFI/BOOT/grub.cfg").write_text(
+        "insmod part_gpt\n"
+        "insmod part_msdos\n"
+        "insmod fat\n"
+        "insmod gzio\n"
+        "insmod search\n"
+        "set timeout=8\n"
+        "set default=0\n\n"
+        "menuentry '1. GooglebookOS Android 17 (Xiaomi Book S 12.4 a51, USB)' --id a51-android {\n"
+        "    search --no-floppy --set=root --file /A51-IMAGE.txt\n"
+        "    devicetree /A51/sc8180x-xiaomi-book-12.4.dtb\n"
+        f"    linux /A51/Image {cmdline_base}\n"
+        "    initrd /A51/initramfs.cpio.gz\n"
+        "}\n\n"
+        "menuentry '2. GooglebookOS a51 Debug / Rescue Shell (USB)' --id a51-rescue {\n"
+        "    search --no-floppy --set=root --file /A51-IMAGE.txt\n"
+        "    devicetree /A51/sc8180x-xiaomi-book-12.4.dtb\n"
+        f"    linux /A51/Image {cmdline_base} sq2.rescue=1 sq2.debug=1\n"
+        "    initrd /A51/initramfs.cpio.gz\n"
+        "}\n\n"
+        "menuentry '3. Windows Boot Manager' --id win {\n"
+        "    insmod part_gpt\n"
+        "    insmod fat\n"
+        "    search --no-floppy --file --set=root /EFI/Microsoft/Boot/bootmgfw.efi\n"
+        "    chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n"
+        "}\n\n"
+        "menuentry '4. Power off' { halt }\n"
+        "menuentry '5. Reboot' { reboot }\n"
+    )
+
+    embed_cfg = OUT_DIR / "embed.cfg"
+    embed_cfg.write_text(
+        "search --no-floppy --file --set=esp /EFI/BOOT/grub.cfg\n"
+        "if [ -n \"$esp\" ]; then\n"
+        "  set root=$esp\n"
+        "  set prefix=($esp)/EFI/BOOT\n"
+        "fi\n"
+        "normal\n"
+    )
+    grub_mods = (
+        "normal search search_fs_file search_fs_uuid search_label part_gpt "
+        "part_msdos fat ext2 exfat configfile linux fdt efi_gop all_video "
+        "gfxterm gfxmenu font video terminal test echo true sleep reboot halt gzio"
+    ).split()
+    run([
+        str(GRUB_BLD / "grub-mkimage"),
+        "-d", str(GRUB_BLD / "grub-core"),
+        "-O", "arm64-efi",
+        "-p", "/EFI/BOOT",
+        "-c", str(embed_cfg),
+        "-o", str(esp_dir / "EFI/BOOT/BOOTAA64.EFI"),
+        *grub_mods,
+    ])
+
+    if "--esp-only" in sys.argv:
+        print("ESP_ONLY_DONE:", esp_dir)
+        return
+
+    esp_img = OUT_DIR / "a51esp.vfat"
+    if esp_img.exists():
+        esp_img.unlink()
+    run(["dd", "if=/dev/zero", f"of={esp_img}", "bs=1M", "count=1024", "status=none"])
+    run(["mkfs.vfat", "-F", "32", "-n", "A51ESP", str(esp_img)])
+    run(["mcopy", "-i", str(esp_img), "-s", str(esp_dir / "EFI"), str(esp_dir / "A51"), str(esp_dir / "A51-IMAGE.txt"), "::/"])
+
+    print("== 5. Assemble 8 GiB a51-googlebookos-usb.img ==")
+    shutil.copyfile(DONOR_IMG, OUT_IMG)
+    # Partition 4 starts at sector 8529920 (size 2097152 sectors = 1024 MiB)
+    esp_offset = 8529920 * 512
+    with esp_img.open("rb") as src, OUT_IMG.open("r+b") as dst:
+        dst.seek(esp_offset)
+        shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
+    patch_gpt_part4_name(OUT_IMG, "A51ESP")
+
+    print("== 6. Copy to project artifacts/images/ and verify ==")
+    dst_img = PROJ / "artifacts/images/a51-googlebookos-usb.img"
+    shutil.copyfile(OUT_IMG, dst_img)
+    run(["python3", str(PROJ / "scripts/verify_image.py"), str(dst_img)])
+    print("DONE:", dst_img)
+
+
+if __name__ == "__main__":
+    main()

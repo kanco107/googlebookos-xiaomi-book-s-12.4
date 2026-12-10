@@ -1,0 +1,154 @@
+#!/bin/busybox sh
+#
+# A51 bring-up first boot (staged evidence variant):
+#   1. find the a51 ESP on USB storage and keep it mounted read-write
+#   2. copy an optional /A51/firmware drop-in into /lib/firmware
+#   3. collect baseline evidence BEFORE touching any DRM module, so a hang in
+#      display bring-up can never lose the boot log
+#   4. load panel, then msm, writing a fresh evidence snapshot after each step
+#   5. hand over an on-screen shell
+#
+# Set a51.no_msm on the kernel command line to skip the display stack.
+#
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mdev -s 2>/dev/null
+echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
+
+echo "=============================================="
+echo " A51 bring-up environment ($(uname -r))"
+echo " GooglebookOS 6.18.60 base / Xiaomi Book 12.4"
+echo "=============================================="
+
+USB_MOUNTED=0
+MOUNTPOINT=/mnt/usb
+STAGE=0
+
+mount_usb() {
+	mkdir -p "$MOUNTPOINT"
+	for dev in /dev/sd[a-z]1 /dev/sd[a-z]2 /dev/sd[a-z]3 /dev/sd[a-z]; do
+		[ -b "$dev" ] || continue
+		mount -t vfat -o rw,umask=000 "$dev" "$MOUNTPOINT" 2>/dev/null || continue
+		if [ -f "$MOUNTPOINT/A51-IMAGE.txt" ]; then
+			USB_MOUNTED=1
+			echo "USB ESP found: $dev -> $MOUNTPOINT"
+			return 0
+		fi
+		umount "$MOUNTPOINT" 2>/dev/null
+	done
+	return 1
+}
+
+# Persist a full snapshot of the current state as evidence-<stage>-<tag>.
+collect_evidence() {
+	tag="$1"
+	[ "$USB_MOUNTED" = 1 ] || { echo "no USB ESP - evidence not persisted"; return 1; }
+	D="$MOUNTPOINT/a51-evidence-$(printf '%02d' "$STAGE")-$tag"
+	STAGE=$((STAGE + 1))
+	mkdir -p "$D"
+	dmesg                      > "$D/dmesg.txt" 2>&1
+	cat /proc/cmdline          > "$D/cmdline.txt" 2>&1
+	uname -a                   > "$D/uname.txt" 2>&1
+	cp -r /sys/firmware/fdt    "$D/fdt.dtb" 2>/dev/null
+	cp -r /sys/class/drm       "$D/drm" 2>/dev/null
+	cp -r /sys/class/udc       "$D/udc" 2>/dev/null
+	ls -l /dev                 > "$D/dev.txt" 2>&1
+	ls -l /sys/bus/pci/devices > "$D/pci.txt" 2>&1
+	ls -l /sys/class/mmc_host  > "$D/mmc.txt" 2>&1
+	cat /proc/interrupts       > "$D/interrupts.txt" 2>&1
+	cat /proc/cpuinfo          > "$D/cpuinfo.txt" 2>&1
+	ls -l /lib/firmware/qcom   > "$D/firmware-qcom.txt" 2>&1
+	cat /proc/modules          > "$D/modules.txt" 2>&1
+	# DSI/DPU debug state helps localise a white screen
+	mkdir -p /sys/kernel/debug 2>/dev/null
+	mount -t debugfs none /sys/kernel/debug 2>/dev/null
+	cp -r /sys/kernel/debug/dri "$D/debug-dri" 2>/dev/null
+	echo "evidence: $D"
+	sync
+	return 0
+}
+
+# USB host: dwc3/xhci are built-in, but the SC8180X PHYs are modules.  They
+# must be loaded before the DWC3 controller can probe, otherwise the USB stick
+# never enumerates and no evidence can be persisted.
+if [ -d "/lib/modules/$(uname -r)" ]; then
+	echo "loading USB host PHY modules ..."
+	for m in typec phy-qcom-qmp-combo phy-qcom-snps-femto-v2 qcom-refgen-regulator; do
+		if modprobe "$m" 2>/dev/null; then echo "  $m loaded"; else echo "  $m not loaded"; fi
+	done
+	mdev -s 2>/dev/null
+	sleep 2
+fi
+
+tries=0
+while [ "$USB_MOUNTED" = 0 ] && [ "$tries" -lt 4 ]; do
+	if mount_usb; then break; fi
+	tries=$((tries + 1))
+	echo "USB retry $tries ..."
+	mdev -s 2>/dev/null
+	sleep 2
+done
+if [ "$USB_MOUNTED" = 1 ]; then
+	echo "usb-mount-ok $(uname -r) $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MOUNTPOINT/usb-ok.txt" 2>/dev/null
+else
+	echo "WARN: a51 ESP not found on USB storage; evidence will not persist"
+fi
+if [ "$USB_MOUNTED" = 1 ] && [ -d "$MOUNTPOINT/A51/firmware" ]; then
+	echo "copying firmware drop-in from A51/firmware ..."
+	mkdir -p /lib/firmware
+	cp -a "$MOUNTPOINT/A51/firmware/." /lib/firmware/ 2>/dev/null
+fi
+
+# Baseline evidence: everything before any display driver is touched.
+collect_evidence boot || true
+
+case "$(cat /proc/cmdline 2>/dev/null)" in
+	*a51.no_msm*)
+		echo "a51.no_msm set: keeping the EFI framebuffer console"
+		;;
+	*)
+		if [ -d "/lib/modules/$(uname -r)" ]; then
+			echo "loading backlight + panel drivers ..."
+			modprobe leds-qcom-lpg 2>&1 && echo "  leds-qcom-lpg loaded" \
+				|| echo "  leds-qcom-lpg load failed"
+			modprobe panel-himax-hx83121a 2>&1 && echo "  panel loaded" \
+				|| echo "  panel load failed"
+			collect_evidence after-panel || true
+
+			echo "loading msm (timeout 25s) ..."
+			( modprobe msm > /tmp/msm-load.log 2>&1 ; \
+			  cp /tmp/msm-load.log "$MOUNTPOINT/msm-load.log" 2>/dev/null ; \
+			  dmesg > "$MOUNTPOINT/dmesg-after-msm.txt" 2>&1 ; sync ) &
+			MSM_PID=$!
+			i=0
+			while [ $i -lt 25 ]; do
+				kill -0 "$MSM_PID" 2>/dev/null || break
+				sleep 1
+				i=$((i + 1))
+			done
+			if kill -0 "$MSM_PID" 2>/dev/null; then
+				echo "  msm still probing after 25s - dumping blocked tasks"
+				echo w > /proc/sysrq-trigger 2>/dev/null
+				echo t > /proc/sysrq-trigger 2>/dev/null
+				sleep 2
+				collect_evidence after-msm-timeout || true
+			else
+				echo "  msm step finished"
+				collect_evidence after-msm || true
+			fi
+		else
+			echo "no modules in initramfs: EFI framebuffer console only"
+		fi
+		;;
+esac
+
+if [ "$USB_MOUNTED" = 1 ]; then
+	sync
+	mount -o remount,ro "$MOUNTPOINT" 2>/dev/null || true
+fi
+
+sleep 1
+echo
+echo "Shell starting on the console (USB ESP remounted ro at /mnt/usb to prevent FAT corruption on power-off)."
+echo "Useful: dmesg | less ; ls /mnt/usb ; mount -o remount,rw /mnt/usb"
+echo
+exec /bin/sh -i </dev/tty0 >/dev/tty0 2>&1

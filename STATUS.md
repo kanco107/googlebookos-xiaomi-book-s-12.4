@@ -1,0 +1,46 @@
+# 项目状态
+
+最后更新：2026-12-11（Asia/Shanghai）
+
+## 总体状态
+
+阶段：**G2/G3 达成（外置 USB 已实机启动 GooglebookOS Android 17 桌面，核心日常硬件全部跑通）**
+
+- 已基于 Linux `6.18.60` + GooglebookOS v1.0.2（Android 17 `mica 16833189 / 286.R2`）在外置 64 GB SanDisk USB 3.0 启动盘上成功点亮并进入 **Xiaomi Book S 12.4** Android 17 横屏桌面。
+- 内部 NVMe、Windows 分区、Windows ESP、UEFI 启动项及 Secure Boot **全程未被修改**。
+
+## 已完成并实机验证
+
+- **G1 内核与显示**：
+  - `6.18.60-a51-android1+` 内核（`kernel-6.18-hybrid.config` + Book S 板级覆盖）；
+  - DSI 7nm PLL 修复（`DIGTOP_PWRDN_B`）、单切片 Video-mode DSC 修复、`panel-himax-hx83121a` 面板驱动；
+  - 5 项 Book S 板级补丁（Himax `HIMX1234` 触控 quirk、`xiaomi,book-12.4` UBWC HBB=15、`sc8180x-slpi-pas`、`sc8180x-videocc`、`xiaomi,book-12.4-sndcard`）；
+  - QTI DPU 完整契约（`QCOM_DPU_CAPS`、CRTC `release_fence`、硬件过滤 UBWC、BT.601/709 SDR 色彩属性）+ Adreno 680 上游修复 + `0001-quiet-permissive-avc.patch`。
+- **G2 Android 17 启动与图形栈**：
+  - `libsdedrm.so` 主屏判断从 `eDP(14)` 适配为 `DSI(16)`，`vendor.hwcomposer` 与 `surfaceflinger` 稳定运行；
+  - 禁用 `DRM_SIMPLEDRM` 使 `msm` 独占 `/dev/dri/card0`；
+  - 默认 2560×1600 横屏（`ro.surface_flinger.primary_display_orientation=ORIENTATION_90`）与 `Xiaomi Book S 12.4` 机型标识；
+  - `CONFIG_NVMEM_QCOM_QFPROM=y` + `CONFIG_QCOM_TSENS=y` 使 `vendor.thermal-hal` 正常启动。
+- **G3 日常外设**：
+  - **背光**：`pwm-backlight` 289 级平滑曲线（安全起亮下限 `650/3326` 防低亮度黑屏）；
+  - **触控**：`i2c-qcom-geni` + `i2c-hid-of` + `hid-multitouch` + `/vendor/usr/idc/Vendor_4858_Product_121a.idc`（`touch.orientation = ORIENTATION_90`）；
+  - **Wi-Fi & 蓝牙**：WCN3990 `ath10k_snoc` + `wlanmdsp.mbn` + SC8180X `*.jsn` + `pd-mapper`；
+  - **音频**：WCD9340 + WSA881x 双扬声器 + `DMIC1` 麦克风录音（`sq2.audio=1`，适配 `Xiaomi Book 12.4` 声卡名，并修补 `audio-hal` 使录音直走同步 ALSA `proxy_read_with_retries`，消除 `MonoPipe` 静音插帧卡顿）；
+  - **电源与时钟**：`QCOM_PMIC_GLINK` + `BATTERY_QCOM_BATTMGR` 充电/电量显示、`RTC_DRV_PM8XXX`（`/dev/rtc0`）；
+  - **实体按键与休眠唤醒**：`pm8941-pwrkey` + `gpio_keys`（电源键短按熄屏/唤醒、音量加减、磁吸合盖检测）；
+  - **重力传感器 / 自动旋转**：`QCOM_FASTRPC=y` + Book S 传感器配置与真实 `socinfo`（`hw_platform=CLS`, `soc_id=340`）+ 轴方向校准，四方向自动旋转实机正常；
+  - **Type-C DP 视频输出**：`mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存重放、`pmic_glink_altmode` `mux==3`（USB3+DP 并发）补丁与 `spx-qmp-lifecycle.patch`，外接显示器实机点亮正常。
+
+## 尚未完成
+
+- **Venus 视频硬件解码**：Book S UEFI 启动在 EL1，上游 `venus-core` 会触发 SMMU/TZ 挂死；需 EL2（`slbounce`）或 EL1 SMMU 补丁（目前走 CPU 软解）。
+- **自动亮度（ALS）**：Book S 光感 `STK3A5X` 位于 SLPI，需用 Android NDK 重编 `sensors.spx.so` 对接 SLPI `ambient_light`。
+- **前后摄像头、有线 USB ADB**：尚未适配/验证。
+- **G6 内部 NVMe 单盘双系统**：仅在外置 USB 全部稳定且用户明确批准备份方案后执行。
+
+## 安全状态
+
+- 未创建、缩小、移动或删除任何内部磁盘分区。
+- 未格式化任何内部卷，未写入 Windows ESP。
+- 未新增或删除 UEFI 启动项，未修改 Secure Boot。
+- 专有厂商固件、Android donor 镜像和主机日志全部位于 `.gitignore` 忽略的 `artifacts/` 中，不入库。

@@ -1,0 +1,96 @@
+# GooglebookOS for Xiaomi Book S 12.4 (`a51`)
+
+将 **GooglebookOS（Android 17 `mica 286.R2` + Linux `6.18.60`）** 移植到 **Xiaomi Book S 12.4**（`TIMI TM2133` / Qualcomm SC8180X Snapdragon 8cx Gen 2 / Adreno 680 / 1600×2560 单切片 DSC DSI 面板）。
+
+> **安全边界**：当前所有实机测试严格在外置 USB 启动盘上进行，**绝不触碰**机身内置 NVMe、Windows 分区、Windows ESP、UEFI 启动项或 Secure Boot。本仓库**不包含**任何专有厂商固件、Android 镜像或个人日志（均在 `.gitignore` 中忽略）。
+
+## 实机硬件支持状态（外置 USB 启动 Android 17 桌面）
+
+| 子系统 | 状态 | 说明 |
+|---|---|---|
+| 显示与横屏桌面 | ✅ 正常 | 1600×2560 单切片 Video-mode DSC 点亮，默认 2560×1600 横屏（`ORIENTATION_90`） |
+| GPU 与图形合成 | ✅ 正常 | Adreno 680 + QTI DPU 契约（`QCOM_DPU_CAPS` / release fence / UBWC）+ QTI HWC/SDM（`libsdedrm.so` DSI 主屏补丁）+ Mesa Turnip/Vulkan |
+| 背光亮度 | ✅ 正常 | `leds-qcom-lpg` 289 级平滑曲线 + 最低占空比防黑屏 |
+| 触控屏 | ✅ 正常 | Himax `HIMX1234`（`0x4858:0x121a`）I2C-HID + `Vendor_4858_Product_121a.idc`（`ORIENTATION_90` 精准对齐） |
+| Wi-Fi & 蓝牙 | ✅ 正常 | WCN3990 `ath10k_snoc` + `pd-mapper` + `wlanmdsp.mbn` + SC8180X `*.jsn`；蓝牙可搜索设备 |
+| 扬声器 & 麦克风 | ✅ 正常 | WCD9340 + WSA881x 双扬声器播放正常（`sq2.audio=1`）；内置 `DMIC1` 录音正常（`audio-hal` 同步 ALSA 直读补丁，绕过 `MonoPipe` 静音插帧） |
+| 电池与充电 | ✅ 正常 | `qcom_pmic_glink` + `qcom_battmgr` 电量与充电状态 |
+| 实体按键与休眠唤醒 | ✅ 正常 | `pm8941-pwrkey`（电源键短按熄屏/唤醒、长按关机菜单 + 音量减）+ `gpio_keys`（音量加 + 磁吸合盖） |
+| 温控与 RTC 时钟 | ✅ 正常 | `QCOM_TSENS` + `NVMEM_QCOM_QFPROM` + `vendor.thermal-hal`；`/dev/rtc0`（`pm8xxx-rtc`） |
+| 重力传感器 / 自动旋转 | ✅ 正常 | `qcslpi8180.mbn` + `QCOM_FASTRPC` + Book S 传感器配置与 `socinfo` + 轴方向校准，四方向自动旋转正常 |
+| Type-C DP 视频输出 | ✅ 正常 | `mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存、`pmic_glink_altmode` `mux=3` USB3+DP 并发与 `spx-qmp-lifecycle.patch` |
+| 自动亮度（ALS） | ❌ 暂未支持 | Book S 光感 `STK3A5X` 走 SLPI，现有 `sensors.spx.so` 硬编码 IIO `TCS3430`，需用 NDK 重编传感器子 HAL |
+| 视频硬件解码（Venus） | ❌ 暂未支持 | Book S UEFI 启动在 EL1（TZ 锁定 SMMU SID），需 EL2（`slbounce`）或 EL1 SMMU 补丁；当前走 8 核 CPU 软解 |
+| 前后摄像头 | ❌ 暂未支持 | 镜头传感器模组与 Surface Pro X 不同，尚未适配 |
+
+## 基线来源
+
+- Android 17 产品与用户态基线：[`lhf1a/googlebookos_surface_pro_x`](https://github.com/lhf1a/googlebookos_surface_pro_x)（固定提交 `f1f7a0c1ef6dc2737b447563132b741647c7f98b`）
+- Xiaomi Book S 12.4 板级设备树与面板参考：[`CerteKim/linux-a51`](https://github.com/CerteKim/linux-a51)（固定提交 `61e80c87ac362012d0f5d0663eebe32468aa6091`）
+- Linux 补丁与参考：[`CerteKim/zcc-aur`](https://github.com/CerteKim/zcc-aur)（固定提交 `7f12c4e7e3974c8fcbef0af0b71f2f40bb56cc2a`）
+
+## 从源码构建（x86_64 Linux / WSL Ubuntu）
+
+1. **准备依赖与内核源码**：
+
+```bash
+sudo bash scripts/linux/Prepare-A51BuildEnv.sh
+bash scripts/linux/Fetch-A51KernelSources.sh
+bash scripts/linux/Port-A51PanelDriver.sh
+bash scripts/linux/Build-A51Kernel.sh
+bash scripts/linux/Build-A51Grub.sh
+```
+
+> `Build-A51Kernel.sh` 会自动应用全部 Book S 与 GooglebookOS 补丁：DSI PHY PLL 修复（`Port-A51DsiPhyFix.sh`）、单切片 Video-mode DSC 修复（`Port-A51DscFix.sh`）、5 项板级补丁（`Port-A51BoardPatches.sh`）、以及 QTI DPU 契约 + Adreno 680 + 静默 permissive AVC（`Port-A51QtiDisplayAndGpu.py`）。
+
+2. **准备本地专有输入（不入库，放在 git 忽略的 `artifacts/` 下）**：
+   - 将 GooglebookOS v1.0.2 官方 `generic.img` 与 `esp` 放到 `$WORK/donor-generic/`；
+   - 从本机 Xiaomi Book S 12.4 Windows 恢复/驱动包提取高通固件到 `artifacts/firmware-dropin/qcom/XIAOMI/BOOK124/`（`qcdxkmsuc8180.mbn`、`qcadsp8180.mbn`、`qccdsp8180.mbn`、`qcslpi8180.mbn`、`qcmpss8180_nm.mbn`、`WLANMDSP.MBN`、`qcwdsp8180.mbn`、`ipa_fws.elf`）、上游 `a680_sqe.fw` / `a680_gmu.bin` 到 `artifacts/firmware-dropin/qcom/`、以及 SLPI 传感器配置到 `artifacts/firmware-dropin/sensors-a51/`。
+
+3. **打包 8 GiB 外置 USB 启动镜像（或仅生成 ESP 热更新包）**：
+
+```bash
+# 生成完整 8 GiB GPT U 盘镜像（artifacts/images/a51-googlebookos-usb.img）
+python3 scripts/linux/Make-A51GooglebookUsbImage.py
+
+# 或仅快速重打 A51ESP 文件用于热更新已写好的 U 盘
+python3 scripts/linux/Make-A51GooglebookUsbImage.py --esp-only
+```
+
+## 校验与测试
+
+```powershell
+# 项目结构与安全边界校验
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-project.ps1
+
+# GPT 镜像解析单元测试
+python3 -m unittest discover -s tests -v
+
+# 校验已生成的镜像 GPT 分区表
+python3 scripts/verify_image.py artifacts/images/a51-googlebookos-usb.img
+```
+
+## 关键文档
+
+- [项目状态](STATUS.md)
+- [a51 内核与启动包 bring-up 记录](docs/a51-kernel-bringup.md)
+- [GooglebookOS 迁移设计](docs/googlebookos-adaptation.md)
+- [单盘双系统安全设计](docs/single-disk-dualboot.md)
+- [项目计划](PROJECT_PLAN.md)
+- [社区项目地址清单](REFERENCE_PROJECTS.md)
+
+## 致谢
+
+本项目站在多个优秀开源社区项目的肩膀上，衷心感谢以下项目与维护者的长期贡献：
+
+- **[GooglebookOS on Surface Pro X](https://github.com/lhf1a/googlebookos_surface_pro_x)**（`kanoyami` 及全体贡献者）：提供 Android 17 `mica` 桌面用户态基线、QTI DPU/HWC/SDM 图形栈契约、音频与 SLPI 传感器运行时，以及 QMP Combo PHY 生命周期补丁。
+- **[linux-a51](https://github.com/CerteKim/linux-a51) & [zcc-aur](https://github.com/CerteKim/zcc-aur)**（`CerteKim`）：提供 Xiaomi Book S 12.4 设备树（`sc8180x-xiaomi-book-12.4.dts`）、Himax `HX83121A` 面板驱动、单切片 Video-mode DSC / DSI PHY 修复以及 Book S 板级内核补丁。
+- **[linux-msm](https://github.com/linux-msm) 社区**（`pd-mapper`、`qrtr`、`hexagonrpc`）、**[surface-pro-x-sq2-linux](https://github.com/robertijtsma/surface-pro-x-sq2-linux)**、**[linux-mibooks12.4](https://github.com/bigsaltyfishes/linux-mibooks12.4)** 与 **[gaokun-android](https://github.com/gaokun3-dev/gaokun-android)**：在 SC8180X 主线内核、Adreno 680 驱动、高通保护域与主线 Android 适配方面提供了宝贵参考。
+- **Linux Kernel、Mesa Freedreno / Turnip、GNU GRUB 与 AOSP**：构成底层内核、开源图形渲染与 ARM64 UEFI 引导基石。
+
+更多参考项目与固定版本记录见 [REFERENCE_PROJECTS.md](REFERENCE_PROJECTS.md)。
+
+## 许可协议
+
+- 本仓库中的构建脚本、工具与文档采用 [MIT License](LICENSE)。
+- 内核补丁脚本修改 Linux 内核源码的部分遵循上游 Linux 内核的 **GPL-2.0-only** 协议。

@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "profile_id": "xiaomi-book-s-a51",
+  "updated_at": "2026-12-10",
+  "target": {
+    "manufacturer": "TIMI",
+    "product_name": "Xiaomi Book 12.4",
+    "board": "TM2133",
+    "board_version": "1134V01",
+    "soc": "sc8180x",
+    "soc_market_name": "Snapdragon 8cx Gen 2",
+    "gpu": "Adreno 680",
+    "device_code": "a51"
+  },
+  "googlebookos": {
+    "repository": "https://github.com/lhf1a/googlebookos_surface_pro_x",
+    "commit": "f1f7a0c1ef6dc2737b447563132b741647c7f98b",
+    "android_baseline": "Android 17 mica 16833189 (286.R2)",
+    "kernel_release": "6.18.60-sq2-android1",
+    "kernel_abi_policy": "preserve-googlebookos-6.18-abi-for-first-port"
+  },
+  "a51_build": {
+    "build_host": "x86_64 WSL Ubuntu 26.04.1 LTS (clang 21.1.8 + LLVM=1, aarch64-linux-gnu-gcc 15.2); build tree and DTB/module output live in the WSL ext4.vhdx on D:",
+    "base_config": "references/googlebookos_surface_pro_x/configs/kernel-6.18-baseline.config",
+    "kernel_release": "6.18.60-a51-android1+",
+    "localversion_auto": false,
+    "kernelsu": "disabled-for-bringup",
+    "bootloader": "self-built GRUB 2.12 arm64-efi (BOOTAA64.EFI)",
+    "device_tree_files": [
+      "arch/arm64/boot/dts/qcom/sc8180x.dtsi",
+      "arch/arm64/boot/dts/qcom/sc8180x-pmics.dtsi",
+      "arch/arm64/boot/dts/qcom/sc8180x-xiaomi-book-12.4.dts",
+      "arch/arm64/boot/dts/qcom/sc8180x-xiaomi-book-12.4-nogpu.dts"
+    ],
+    "product_dtsi_replaced": true,
+    "dtb_variants": {
+      "normal": "sc8180x-xiaomi-book-12.4.dtb",
+      "display_only": "sc8180x-xiaomi-book-12.4-nogpu.dtb"
+    },
+    "panel_driver": {
+      "file": "drivers/gpu/drm/panel/panel-himax-hx83121a.c",
+      "compatible": "csot,pnc357db1-4",
+      "kernel_config": "DRM_PANEL_HIMAX_HX83121A=m",
+      "source_commit": "61e80c87ac362012d0f5d0663eebe32468aa6091",
+      "notes": "driver does not exist in 6.18.60; whole file ported unchanged"
+    },
+    "dsi_phy_fix": {
+      "file": "drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c",
+      "change": "deassert DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B together with PLL_SHUTDOWNB",
+      "reason": "v4 hardware log: DSI PLL(0) lock failed, status=0x00000000 -> white then black screen",
+      "status": "verified on hardware (v5/v6)"
+    },
+    "dsc_fix": {
+      "files": [
+        "drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c",
+        "drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h",
+        "drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c",
+        "drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c",
+        "drivers/gpu/drm/msm/dsi/dsi_host.c"
+      ],
+      "change": "allocate 1 DSC block for single-interface single-slice panel and compute INTF data_width from dce_bytes_per_line/3",
+      "reason": "v5 hardware log: dsi_err_worker status=5 -> black screen after msmdrmfb bound",
+      "status": "verified on hardware (v6 lit up Book S panel)"
+    },
+    "board_patches": [
+      "drivers/hid/i2c-hid/i2c-hid-core.c (Himax HIMX1234 NO_SLEEP_ON_SUSPEND quirk)",
+      "drivers/soc/qcom/ubwc_config.c (xiaomi,book-12.4 LPDDR4X HBB=15)",
+      "drivers/remoteproc/qcom_q6v5_pas.c (qcom,sc8180x-slpi-pas)",
+      "drivers/clk/qcom/videocc-sm8150.c (qcom,sc8180x-videocc)",
+      "sound/soc/qcom/sdm845.c (xiaomi,book-12.4-sndcard)"
+    ],
+    "initramfs": {
+      "modules_staged": 20,
+      "module_groups": ["msm + panel + leds-qcom-lpg", "typec", "phy-qcom-qmp-combo", "phy-qcom-snps-femto-v2", "qcom-refgen-regulator"],
+      "usb_phy_required": true,
+      "usb_remount_ro_after_evidence": true,
+      "evidence_staged_dirs": ["a51-evidence-00-boot", "a51-evidence-01-after-panel", "a51-evidence-02-after-msm"],
+      "msm_load_timeout_s": 25,
+      "opt_out_token": "a51.no_msm"
+    },
+    "firmware_dropin": "USB ESP /A51/firmware -> /lib/firmware (no image rebuild needed)",
+    "scripts": [
+      "scripts/linux/Prepare-A51BuildEnv.sh",
+      "scripts/linux/Fetch-A51KernelSources.sh",
+      "scripts/linux/Port-A51PanelDriver.sh",
+      "scripts/linux/Port-A51DsiPhyFix.sh",
+      "scripts/linux/Port-A51DscFix.sh",
+      "scripts/linux/Port-A51BoardPatches.sh",
+      "scripts/linux/Build-A51Kernel.sh",
+      "scripts/linux/Build-A51Grub.sh",
+      "scripts/linux/Build-A51Initramfs.sh",
+      "scripts/linux/Make-A51BootBundle.sh"
+    ],
+    "artifacts": {
+      "usb_image": "artifacts/images/a51-usb.img",
+      "usb_image_sha256": "a67c695236aab7edc2999ade8327be5c554c7dc05e73db74130811b5b806417a",
+      "esp_tree": "artifacts/images/esp",
+      "manifest": "artifacts/images/MANIFEST.txt",
+      "hardware_evidence": "artifacts/host-inventory/20261210-book-s-usb-v5",
+      "kernel_image_sha256": "2f0941dd614c366c744fc908503dd457469c0822478de58b139bdedf081d6260",
+      "initramfs_sha256": "9e829a3518a7d60588f7e5231d3747f8f1807faf763129d35d6f84bd1d792897"
+    },
+    "verified_on_hardware": [
+      "GRUB menu and kernel boot from USB",
+      "initramfs console via simpledrm/EFI framebuffer",
+      "DSI PLL lock + single-slice Video-mode DSC + Book S panel lit up (v6)",
+      "xHCI + usb-storage (SanDisk sda1) + USB keyboard",
+      "SDHCI, PCIe/NVMe enumeration",
+      "staged evidence written to ESP (usb-ok.txt + a51-evidence-*)"
+    ],
+    "verification": "hardware-display-lit-up (v6); v7 adds all 5 board patches + FAT ro-remount",
+    "next_blockers": [
+      "GPU & subsystem firmware drop-in: qcom/XIAOMI/BOOK124/qcdxkmsuc8180.mbn (+ a680_sqe.fw, a680_gmu.bin, qcadsp8180.mbn, qccdsp8180.mbn, qcslpi8180.mbn)",
+      "USB device/UDC/ADB role switch",
+      "GooglebookOS Android 17 mica OTA repacking + a51 vendor overlay (reusable locally on D: WSL via prepare_mica_ota_base.py + full_image.py)"
+    ]
+  },
+  "board_source": {
+    "repository": "https://github.com/CerteKim/linux-a51",
+    "commit": "61e80c87ac362012d0f5d0663eebe32468aa6091",
+    "dtb_source": "arch/arm64/boot/dts/qcom/sc8180x-xiaomi-book-12.4.dts",
+    "dtb_output": "sc8180x-xiaomi-book-12.4.dtb"
+  },
+  "boot": {
+    "efi_partition_name": "A51ESP",
+    "efi_partition_size_mib": 1024,
+    "efi_boot_path": "\\EFI\\BOOT\\BOOTAA64.EFI",
+    "normal_payload_path": "/EFI/A51Nat/start.efi",
+    "rescue_payload_path": "/EFI/A51Res/start.efi",
+    "grub_config_path": "/EFI/BOOT/grub.cfg",
+    "marker_file": "A51-IMAGE.txt",
+    "cmdline": [
+      "gbos.device=a51",
+      "gbos.storage=nvme",
+      "gbos.payload=a51",
+      "console=tty0",
+      "panic=0",
+      "lsm=selinux",
+      "enforcing=0",
+      "printk.devkmsg=on"
+    ],
+    "legacy_surface_tokens_forbidden_in_release": [
+      "sq2.native",
+      "sq2.storage",
+      "sq2.rescue",
+      "SQ2PROBE",
+      "SQ2Nat",
+      "SQ2Res"
+    ]
+  },
+  "partitions": {
+    "required": [
+      "A51ESP",
+      "super",
+      "metadata",
+      "misc",
+      "userdata"
+    ],
+    "fixed": {
+      "A51ESP": {
+        "size_mib": 1024,
+        "role": "efi"
+      },
+      "metadata": {
+        "size_mib": 64,
+        "role": "metadata"
+      },
+      "misc": {
+        "size_mib": 4,
+        "role": "boot-state"
+      }
+    },
+    "dynamic": {
+      "super": "image-defined",
+      "userdata": "last-partition-fill-remaining"
+    }
+  },
+  "dual_boot_policy": {
+    "target_disk_count": 1,
+    "preserve_windows_partitions": true,
+    "preserve_windows_partition_offsets": true,
+    "preserve_windows_partition_sizes": true,
+    "preserve_windows_partition_guids": true,
+    "windows_esp_write_policy": "read-only",
+    "windows_boot_manager_policy": "preserve-and-default-first",
+    "googlebook_efi_mode": "direct-independent-esp",
+    "prefer_existing_unallocated_gap": true,
+    "minimum_android_gib": 32,
+    "recommended_android_gib": 64,
+    "shrink_windows_volume": "explicit-separate-confirmation-only",
+    "automatic_partition_resize": false,
+    "allow_full_disk_erase_on_windows_disk": false
+  },
+  "hardware_deltas_from_surface_pro_x": {
+    "display": "Book S DSI panel",
+    "touch": "i2c-hid",
+    "audio": "WCD9340 + SLIMbus/SoundWire",
+    "gpu": "Adreno 680",
+    "no_surface_aggregator": true,
+    "no_ipts": true,
+    "no_surface_camera_ir_lte": true
+  }
+}
+

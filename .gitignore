@@ -1,0 +1,37 @@
+# Reference checkouts and source imports
+/ref-*/
+/references/checkouts/
+/imports/
+
+# Build products and fabricated images
+/out/
+/build/
+/workspace/
+/artifacts/
+/private/
+/downloads/
+/images/
+
+# Proprietary firmware, Android donors and credentials
+/firmware-local/
+/vendor-local/
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Reports that may contain machine identifiers
+/reports/
+*.log
+
+# Editor and host files
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+
+

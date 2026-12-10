@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-10",
+  "tiers": {
+    "primary": [
+      {
+        "name": "googlebookos_surface_pro_x",
+        "url": "https://github.com/lhf1a/googlebookos_surface_pro_x",
+        "commit": "f1f7a0c1ef6dc2737b447563132b741647c7f98b",
+        "use": "Android product, UEFI GRUB, image, OTA, dual boot"
+      },
+      {
+        "name": "linux-a51",
+        "url": "https://github.com/CerteKim/linux-a51",
+        "commit": "61e80c87ac362012d0f5d0663eebe32468aa6091",
+        "use": "Book S kernel and board device tree"
+      },
+      {
+        "name": "zcc-aur",
+        "url": "https://github.com/CerteKim/zcc-aur",
+        "commit": "7f12c4e7e3974c8fcbef0af0b71f2f40bb56cc2a",
+        "use": "Linux patches, configs, firmware inventory and userspace"
+      },
+      {
+        "name": "iris-vaapi-sc8180",
+        "url": "https://github.com/CerteKim/iris-vaapi-sc8180",
+        "commit": "f9781312a272ba6fe2e33dc4661619e8c4fa053c",
+        "use": "IRIS1 V4L2 M2M and VA-API"
+      },
+      {
+        "name": "aarch64-firmware",
+        "url": "https://github.com/CerteKim/aarch64-firmware",
+        "commit": "37727cab0f0aa7d84150d1d80f9844dd833e9f76",
+        "use": "Book S firmware extraction inventory"
+      }
+    ],
+    "secondary": [
+      {
+        "name": "surface-pro-x-sq2-linux",
+        "url": "https://github.com/robertijtsma/surface-pro-x-sq2-linux",
+        "commit": "2bd83c43cf87847c80e1aa912b92a3c01ba7cc17",
+        "use": "SC8180X common A680, DPU, Venus and QRTR fixes"
+      },
+      {
+        "name": "gaokun-android",
+        "url": "https://github.com/gaokun3-dev/gaokun-android",
+        "commit": "92f116e857488da17deb419db470866ba52e8e5d",
+        "use": "mainline Android device-tree and HAL structure"
+      },
+      {
+        "name": "linux-mibooks12.4",
+        "url": "https://github.com/bigsaltyfishes/linux-mibooks12.4",
+        "commit": null,
+        "use": "Book S kernel cross-check"
+      },
+      {
+        "name": "spx-linux",
+        "url": "https://github.com/tawheedmm/spx-linux",
+        "commit": "0a77423e28dc7dc5564643398281270ffb145ddb",
+        "use": "SQ1 upstream patches, firmware extraction and Waydroid"
+      }
+    ],
+    "reference": [
+      {
+        "name": "linux-msm-mainline-status",
+        "url": "https://linux-msm.github.io/mainline-status/soc/sc8180x",
+        "use": "upstream feature status"
+      },
+      {
+        "name": "android_hardware_mainline_qcom",
+        "url": "https://github.com/LineageOS/android_hardware_mainline_qcom",
+        "use": "pd-mapper, rmtfs, qrtr services"
+      },
+      {
+        "name": "android_external_v4l2_codec2",
+        "url": "https://github.com/LineageOS/android_external_v4l2_codec2",
+        "use": "V4L2 Codec2 integration"
+      },
+      {
+        "name": "linux-surface-surface-pro-x",
+        "url": "https://github.com/linux-surface/surface-pro-x",
+        "use": "SC8180X long-term status and recovery references"
+      }
+    ]
+  },
+  "rule": "No repository is a drop-in Book S image or board tree. Every hardware binding must be compared against the a51 target."
+}
+

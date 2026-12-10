@@ -1,0 +1,9 @@
+#!/bin/busybox sh
+/bin/busybox --install -s
+mount -t proc     none /proc    -o nosuid,nodev,noexec 2>/dev/null
+mount -t sysfs    none /sys     -o nosuid,nodev,noexec 2>/dev/null
+mount -t devtmpfs none /dev     2>/dev/null
+mkdir -p /dev/pts
+mount -t devpts   none /dev/pts 2>/dev/null
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+exec /bin/sh /etc/init.d/rcS

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-10",
+  "original_project": {
+    "name": "book-s-android-20261210-001145",
+    "zip_sha256": "615166b8154e1f6b1a3bf7f157bbc81e7a9b7edffac43df779d1cbb8e6b66f6f",
+    "tar_gz_sha256": "ca947ec5aefee7c268019cc6b2cbabd65f2e10765a7e08d06e43ae1c736eba44",
+    "zip_size": 91738,
+    "tar_gz_size": 61007,
+    "tracked_file_count": 62,
+    "validation": "39 required files passed; missing ref-* checkouts are expected archive exclusions"
+  },
+  "googlebookos": {
+    "url": "https://github.com/lhf1a/googlebookos_surface_pro_x",
+    "verified_remote_head": "f1f7a0c1ef6dc2737b447563132b741647c7f98b",
+    "main_branch_head": "f1f7a0c1ef6dc2737b447563132b741647c7f98b",
+    "android_baseline": "mica 16833189 (CL3B.260622.286.R2)",
+    "kernel": "Linux 6.18.60"
+  },
+  "board_sources": {
+    "linux_a51": {
+      "url": "https://github.com/CerteKim/linux-a51",
+      "branch": "xiaomi-mainline-7.3",
+      "commit": "61e80c87ac362012d0f5d0663eebe32468aa6091"
+    },
+    "zcc_aur": {
+      "url": "https://github.com/CerteKim/zcc-aur",
+      "commit": "7f12c4e7e3974c8fcbef0af0b71f2f40bb56cc2a"
+    }
+  }
+}
+

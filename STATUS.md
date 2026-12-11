@@ -29,12 +29,15 @@
   - **电源与时钟**：`QCOM_PMIC_GLINK` + `BATTERY_QCOM_BATTMGR` 充电/电量显示、`RTC_DRV_PM8XXX`（`/dev/rtc0`）；
   - **实体按键与休眠唤醒**：`pm8941-pwrkey` + `gpio_keys`（电源键短按熄屏/唤醒、音量加减、磁吸合盖检测）；
   - **重力传感器 / 自动旋转**：`QCOM_FASTRPC=y` + Book S 传感器配置与真实 `socinfo`（`hw_platform=CLS`, `soc_id=340`）+ 轴方向校准，四方向自动旋转实机正常；
-  - **Type-C DP 视频输出**：`mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存重放、`pmic_glink_altmode` `mux==3`（USB3+DP 并发）补丁与 `spx-qmp-lifecycle.patch`，外接显示器实机点亮正常。
+  - **自动亮度（ALS）**：自研零 NDK 桥接方案（`a51_als_bridge.ko` 注册虚拟 `"spx-tcs3430"` IIO 设备 + `a51-als-feeder` 订阅 SLPI SSC `ambient_light` 并反演 `spx-tcs3430-golden.bin` 校准表），系统原生自动亮度实机正常；
+  - **Type-C DP 视频输出**：`mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存重放、`pmic_glink_altmode` `mux==3`（USB3+DP 并发）补丁与 `spx-qmp-lifecycle.patch`，外接显示器实机点亮正常；
+  - **EL2 + KVM + EL2 Wi-Fi + Venus 4K 视频硬解（GRUB 默认第 1 项）**：
+    - `a51-el2launch.efi`（`slbounce`）+ `a51-qebspil.efi`（标准 PAS SMC + 原生 SC8180X `cmd-db`/`apps_rsc` RPMh 投票开启 `cx.lvl / mss.lvl / xo.lvl` + 预授权 `rmtfs_mem`）在 EL1 阶段完整预启动 `ADSP / CDSP / SLPI / MPSS` 四个 DSP 后切入 EL2；
+    - Linux 在 EL2 下启用 **KVM VHE**（`/dev/kvm`），无损 attach 全部 4 个 DSP，WCN3990 Wi-Fi（`ath10k_snoc`）与蓝牙、电量、自动旋转、自动亮度全部在线；
+    - `venus-core.ko`（`sq2_no_tz=1`，使用 `0x8c400000` 独立 `no-map` 区域 + SMMU SID `0x2342`）+ `venus-dec.ko` 成功拉起 `/dev/video0`（`qcom-venus-decoder`）与 `sq2-omx`，向 Android 注册 `OMX.qcom.video.decoder.avc`（最高 4K H.264 硬解）。
 
 ## 尚未完成
 
-- **Venus 视频硬件解码**：Book S UEFI 启动在 EL1，上游 `venus-core` 会触发 SMMU/TZ 挂死；需 EL2（`slbounce`）或 EL1 SMMU 补丁（目前走 CPU 软解）。
-- **自动亮度（ALS）**：Book S 光感 `STK3A5X` 位于 SLPI，需用 Android NDK 重编 `sensors.spx.so` 对接 SLPI `ambient_light`。
 - **前后摄像头、有线 USB ADB**：尚未适配/验证。
 - **G6 内部 NVMe 单盘双系统**：仅在外置 USB 全部稳定且用户明确批准备份方案后执行。
 

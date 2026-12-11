@@ -329,6 +329,54 @@ patch_file("drivers/soc/qcom/pmic_glink_altmode.c", [
         "\t\tdev_info(altmode->dev, \"sc8180x altmode notifications enabled (owner=%#x)\\n\", altmode->owner_id);\n",
     ),
 ])
+
+# 9. qcom_q6v5_pas.c & remoteproc_sysfs.c: allow Book S EL2 attach to qebspil-started DSPs
+patch_file("drivers/remoteproc/qcom_q6v5_pas.c", [
+    (
+        "a51_el2_qebspil_attach",
+        "\tif (!of_property_read_bool(np, \"microsoft,el2-preboot\"))\n"
+        "\t\treturn 0;\n",
+        "\tif (is_kernel_in_hyp_mode() &&\n"
+        "\t    of_machine_is_compatible(\"xiaomi,book-12.4\") &&\n"
+        "\t    of_property_read_bool(np, \"qcom,broken-reset\") &&\n"
+        "\t    (of_device_is_compatible(np, \"qcom,sc8180x-adsp-pas\") ||\n"
+        "\t     of_device_is_compatible(np, \"qcom,sc8180x-cdsp-pas\") ||\n"
+        "\t     of_device_is_compatible(np, \"qcom,sc8180x-slpi-pas\") ||\n"
+        "\t     of_device_is_compatible(np, \"qcom,sc8180x-mpss-pas\")))\n"
+        "\t\treturn 1;\n"
+        "\tif (!of_property_read_bool(np, \"microsoft,el2-preboot\"))\n"
+        "\t\treturn 0;\n",
+    ),
+])
+patch_file("drivers/remoteproc/remoteproc_sysfs.c", [
+    (
+        "a51_el2_qebspil_fw_known",
+        "\treturn np && is_kernel_in_hyp_mode() &&\n"
+        "\t\tof_machine_is_compatible(\"microsoft,surface-pro-x\") &&",
+        "\tif (np && is_kernel_in_hyp_mode() &&\n"
+        "\t    of_machine_is_compatible(\"xiaomi,book-12.4\") &&\n"
+        "\t    of_property_read_bool(np, \"qcom,broken-reset\") &&\n"
+        "\t    !of_property_read_string(np, \"firmware-name\", &name) &&\n"
+        "\t    !strcmp(name, rproc->firmware))\n"
+        "\t\treturn true;\n\n"
+        "\treturn np && is_kernel_in_hyp_mode() &&\n"
+        "\t\tof_machine_is_compatible(\"microsoft,surface-pro-x\") &&",
+    ),
+])
+patch_file("drivers/soc/qcom/rmtfs_mem.c", [
+    (
+        "a51_el2_qebspil_rmtfs",
+        "\t/* SQ2_EL2_PREBOOT_HANDOFF: preserve the actual EL1 assignment. */\n"
+        "\tif (of_property_read_bool(node, \"microsoft,el2-preboot-rmtfs\")) {",
+        "\t/* Book S (a51) EL2: rmtfs_mem is pre-assigned by a51-qebspil.efi at EL1. */\n"
+        "\tif (is_kernel_in_hyp_mode() &&\n"
+        "\t    of_machine_is_compatible(\"xiaomi,book-12.4\") &&\n"
+        "\t    rmem->base == 0x85500000 && rmem->size == 0x200000)\n"
+        "\t\tpreboot = true;\n\n"
+        "\t/* SQ2_EL2_PREBOOT_HANDOFF: preserve the actual EL1 assignment. */\n"
+        "\tif (of_property_read_bool(node, \"microsoft,el2-preboot-rmtfs\")) {",
+    ),
+])
 PY
 
 # 8. phy-qcom-qmp-combo.c: apply GooglebookOS QMP combo USB3+DP lifecycle patch
@@ -353,7 +401,9 @@ git add \
   sound/soc/qcom/sdm845.c \
   drivers/gpu/drm/bridge/aux-hpd-bridge.c \
   drivers/soc/qcom/pmic_glink_altmode.c \
-  drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+  drivers/phy/qualcomm/phy-qcom-qmp-combo.c \
+  drivers/remoteproc/remoteproc_sysfs.c \
+  drivers/soc/qcom/rmtfs_mem.c
 
 if git diff --cached --quiet; then
   echo "nothing to commit"

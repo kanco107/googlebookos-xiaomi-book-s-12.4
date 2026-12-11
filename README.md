@@ -12,15 +12,16 @@
 | GPU 与图形合成 | ✅ 正常 | Adreno 680 + QTI DPU 契约（`QCOM_DPU_CAPS` / release fence / UBWC）+ QTI HWC/SDM（`libsdedrm.so` DSI 主屏补丁）+ Mesa Turnip/Vulkan |
 | 背光亮度 | ✅ 正常 | `leds-qcom-lpg` 289 级平滑曲线 + 最低占空比防黑屏 |
 | 触控屏 | ✅ 正常 | Himax `HIMX1234`（`0x4858:0x121a`）I2C-HID + `Vendor_4858_Product_121a.idc`（`ORIENTATION_90` 精准对齐） |
-| Wi-Fi & 蓝牙 | ✅ 正常 | WCN3990 `ath10k_snoc` + `pd-mapper` + `wlanmdsp.mbn` + SC8180X `*.jsn`；蓝牙可搜索设备 |
+| Wi-Fi & 蓝牙 | ✅ 正常 | WCN3990 `ath10k_snoc` + `pd-mapper` + `wlanmdsp.mbn` + SC8180X `*.jsn`；**EL1 与 EL2 双模式均已打通**（EL2 通过 `a51-qebspil.efi` 原生 RPMh `cx.lvl / mss.lvl / xo.lvl` 上电 + `rmtfs_mem` 预授权） |
 | 扬声器 & 麦克风 | ✅ 正常 | WCD9340 + WSA881x 双扬声器播放正常（`sq2.audio=1`）；内置 `DMIC1` 录音正常（`audio-hal` 同步 ALSA 直读补丁，绕过 `MonoPipe` 静音插帧） |
-| 电池与充电 | ✅ 正常 | `qcom_pmic_glink` + `qcom_battmgr` 电量与充电状态 |
+| 电池与充电 | ✅ 正常 | `qcom_pmic_glink` + `qcom_battmgr` 电量与充电状态（EL1 与 EL2 均正常） |
 | 实体按键与休眠唤醒 | ✅ 正常 | `pm8941-pwrkey`（电源键短按熄屏/唤醒、长按关机菜单 + 音量减）+ `gpio_keys`（音量加 + 磁吸合盖） |
 | 温控与 RTC 时钟 | ✅ 正常 | `QCOM_TSENS` + `NVMEM_QCOM_QFPROM` + `vendor.thermal-hal`；`/dev/rtc0`（`pm8xxx-rtc`） |
 | 重力传感器 / 自动旋转 | ✅ 正常 | `qcslpi8180.mbn` + `QCOM_FASTRPC` + Book S 传感器配置与 `socinfo` + 轴方向校准，四方向自动旋转正常 |
 | Type-C DP 视频输出 | ✅ 正常 | `mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存、`pmic_glink_altmode` `mux=3` USB3+DP 并发与 `spx-qmp-lifecycle.patch` |
-| 自动亮度（ALS） | ❌ 暂未支持 | Book S 光感 `STK3A5X` 走 SLPI，现有 `sensors.spx.so` 硬编码 IIO `TCS3430`，需用 NDK 重编传感器子 HAL |
-| 视频硬件解码（Venus） | ❌ 暂未支持 | Book S UEFI 启动在 EL1（TZ 锁定 SMMU SID），需 EL2（`slbounce`）或 EL1 SMMU 补丁；当前走 8 核 CPU 软解 |
+| 自动亮度（ALS） | ✅ 正常 | SLPI `STK3A5X` 光感（`ambient_light`）经 `a51-als-feeder` + `a51_als_bridge.ko` 桥接至 `sensors.spx.so`，系统原生自动调节亮度实机正常 |
+| 视频硬件解码（Venus） | ✅ 正常 | 默认 **EL2 模式**（`a51-el2launch.efi` + `a51-qebspil.efi`）下 `venus-core` (`sq2_no_tz=1`) + `venus-dec` 拉起 `/dev/video0`（`qcom-venus-decoder`）与 `sq2-omx`，注册 `OMX.qcom.video.decoder.avc`（最高 4K H.264 硬解） |
+| EL2 & KVM 虚拟化 | ✅ 正常 | `slbounce` 切入 ARM64 EL2，内核启用 **KVM VHE**（`/dev/kvm`），GRUB 默认第 1 项启动 EL2（第 2 项保留 EL1 回退） |
 | 前后摄像头 | ❌ 暂未支持 | 镜头传感器模组与 Surface Pro X 不同，尚未适配 |
 
 ## 基线来源
@@ -38,6 +39,8 @@ sudo bash scripts/linux/Prepare-A51BuildEnv.sh
 bash scripts/linux/Fetch-A51KernelSources.sh
 bash scripts/linux/Port-A51PanelDriver.sh
 bash scripts/linux/Build-A51Kernel.sh
+bash scripts/linux/Build-A51Als.sh
+bash scripts/linux/Build-A51VenusAndEl2.sh
 bash scripts/linux/Build-A51Grub.sh
 ```
 
@@ -85,6 +88,7 @@ python3 scripts/verify_image.py artifacts/images/a51-googlebookos-usb.img
 
 - **[GooglebookOS on Surface Pro X](https://github.com/lhf1a/googlebookos_surface_pro_x)**（`kanoyami` 及全体贡献者）：提供 Android 17 `mica` 桌面用户态基线、QTI DPU/HWC/SDM 图形栈契约、音频与 SLPI 传感器运行时，以及 QMP Combo PHY 生命周期补丁。
 - **[linux-a51](https://github.com/CerteKim/linux-a51) & [zcc-aur](https://github.com/CerteKim/zcc-aur)**（`CerteKim`）：提供 Xiaomi Book S 12.4 设备树（`sc8180x-xiaomi-book-12.4.dts`）、Himax `HX83121A` 面板驱动、单切片 Video-mode DSC / DSI PHY 修复以及 Book S 板级内核补丁。
+- **[slbounce](https://github.com/TravMurav/slbounce)**（`TravMurav`）与 **[qebspil](https://github.com/stephan-gh/qebspil) / [qebspil-stdpas](https://github.com/CerteKim/qebspil-stdpas)**（`Stephan Gerhold`、`CerteKim`）：提供 SC8180X Secure-Launch EL2 引导框架与 UEFI ExitBootServices DSP 预启动驱动基线。
 - **[linux-msm](https://github.com/linux-msm) 社区**（`pd-mapper`、`qrtr`、`hexagonrpc`）、**[surface-pro-x-sq2-linux](https://github.com/robertijtsma/surface-pro-x-sq2-linux)**、**[linux-mibooks12.4](https://github.com/bigsaltyfishes/linux-mibooks12.4)** 与 **[gaokun-android](https://github.com/gaokun3-dev/gaokun-android)**：在 SC8180X 主线内核、Adreno 680 驱动、高通保护域与主线 Android 适配方面提供了宝贵参考。
 - **Linux Kernel、Mesa Freedreno / Turnip、GNU GRUB 与 AOSP**：构成底层内核、开源图形渲染与 ARM64 UEFI 引导基石。
 

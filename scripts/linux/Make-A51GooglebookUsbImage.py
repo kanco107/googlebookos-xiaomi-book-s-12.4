@@ -229,6 +229,15 @@ def stage_stripped_modules():
     assert strip_bin, "No strip binary found"
     for i in range(0, len(kos), 200):
         subprocess.run([strip_bin, "--strip-unneeded", *[str(p) for p in kos[i:i+200]]], check=True)
+    # Replace upstream venus modules with GooglebookOS SC8180X/a51 IRIS1 no-TZ modules if built
+    venus_out = WORK / "out/venus"
+    venus_dst = dst / "kernel/drivers/media/platform/qcom/venus"
+    if venus_out.is_dir() and venus_dst.is_dir():
+        for ko_name in ("venus-core.ko", "venus-dec.ko", "venus-enc.ko"):
+            src_ko = venus_out / ko_name
+            if src_ko.is_file():
+                shutil.copy2(src_ko, venus_dst / ko_name)
+        print("Installed Book S IRIS1/Venus modules (sq2_no_tz=1) into staged modules")
     subprocess.run(["depmod", "-b", str(STAGE_MODS), krel], check=False)
     total = sum(p.stat().st_size for p in kos)
     print(f"Stripped modules size: {total / 1048576:.1f} MiB")
@@ -441,6 +450,21 @@ esac
         print("Patched etc/sq2-audio/audio-hal: synchronous ALSA capture (bypass MonoPipe)")
 
     # 3f. Adapt spx-sensors-boot and spx-sensors-stage for Book S SLPI + built-in QCOM_FASTRPC
+    #     and install Book S SLPI STK3A5X -> virtual spx-tcs3430 IIO ALS bridge for Auto-Brightness.
+    als_out = WORK / "out/als"
+    als_ko = als_out / "a51_als_bridge.ko"
+    als_bin = als_out / "a51-als-feeder"
+    if als_ko.is_file():
+        als_ko_dst = root / "etc/spx-sensors/modules/a51_als_bridge.ko"
+        als_ko_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(als_ko, als_ko_dst)
+        print("Installed etc/spx-sensors/modules/a51_als_bridge.ko")
+    if als_bin.is_file():
+        als_bin_dst = root / "bin/a51-als-feeder"
+        shutil.copy2(als_bin, als_bin_dst)
+        os.chmod(als_bin_dst, 0o755)
+        print("Installed bin/a51-als-feeder")
+
     sb = root / "bin/spx-sensors-boot"
     if sb.is_file():
         sb.write_text(
@@ -452,10 +476,16 @@ esac
             "for m in i2c-qcom-geni industrialio qcom_common qcom_q6v5 mdt_loader qcom_pil_info qcom_q6v5_pas; do\n"
             "    modprobe \"$m\" 2>/dev/null || true\n"
             "done\n"
+            "if [ -f /etc/spx-sensors/modules/a51_als_bridge.ko ]; then\n"
+            "    insmod /etc/spx-sensors/modules/a51_als_bridge.ko 2>/dev/null || true\n"
+            "fi\n"
+            "if [ -x /bin/a51-als-feeder ]; then\n"
+            "    /bin/a51-als-feeder > /logs/a51-als-feeder.txt 2>&1 &\n"
+            "fi\n"
             "echo A51_SENSORS_BOOT_OK\n"
         )
         os.chmod(sb, 0o755)
-        print("Patched bin/spx-sensors-boot for Book S SLPI + QCOM_FASTRPC")
+        print("Patched bin/spx-sensors-boot for Book S SLPI + QCOM_FASTRPC + ALS bridge")
     ss = root / "bin/spx-sensors-stage"
     if ss.is_file():
         sst = ss.read_text().replace("microsoft,surface-pro-x", "xiaomi,book-12.4")
@@ -463,6 +493,32 @@ esac
         ss.write_text(sst)
         os.chmod(ss, 0o755)
         print("Patched bin/spx-sensors-stage for Book S (with real socinfo dir)")
+
+    # 3g. Adapt bin/video-decoder-lab-start for Book S EL2 + native venus-sq2 DT node
+    vds = root / "bin/video-decoder-lab-start"
+    if vds.is_file():
+        vt = vds.read_text()
+        vt = vt.replace('test "$(uname -r)" = 6.18.60-sq2-android1', f'test "$(uname -r)" = {krel}')
+        vt = vt.replace(
+            'modprobe sq2_hfi_overlay allow=1\nmodprobe sq2_fw_overlay allow=1',
+            'if [ ! -d /sys/firmware/devicetree/base/soc@0/venus-sq2@aa00000 ]; then\n'
+            '    modprobe sq2_hfi_overlay allow=1\n'
+            '    modprobe sq2_fw_overlay allow=1\n'
+            'fi',
+        )
+        vds.write_text(vt)
+        os.chmod(vds, 0o755)
+        print(f"Patched bin/video-decoder-lab-start for Book S EL2 ({krel})")
+
+    # 3h. Adapt bin/el2-rmtfs-start so Book S modem firmware name (qcmpss8180_nm.mbn) is accepted
+    ers = root / "bin/el2-rmtfs-start"
+    if ers.is_file():
+        et = ers.read_text()
+        if "qcmpss8180_nm.mbn" not in et:
+            et = et.replace("*/qcmpss8180.mbn)", "*/qcmpss8180.mbn|*/qcmpss8180_nm.mbn)")
+            ers.write_text(et)
+            os.chmod(ers, 0o755)
+            print("Patched bin/el2-rmtfs-start for Book S qcmpss8180_nm.mbn")
 
     # 4. Patch /init for Book S (fail-safe logging, bypass NVMe-exists fail on USB boot, drop Surface modules)
     init_p = root / "init"
@@ -571,9 +627,11 @@ esac
         "cp -a /logs/. /media/esp/a51-logs/ 2>/dev/null || true\n"
         "dmesg > /media/esp/a51-logs/dmesg-pre-android.txt 2>&1 || true\n"
         "sync\n"
-        "( for t in 90 180 270; do "
-        "sleep 90; mkdir -p /media/esp/a51-logs 2>/dev/null || true; "
+        "( for t in 45 90 180; do "
+        "sleep 45; mkdir -p /media/esp/a51-logs 2>/dev/null || true; "
         "dmesg > /media/esp/a51-logs/dmesg-post-${t}s.txt 2>&1 || true; "
+        "cp -a /logs/video-runtime-boot.txt /logs/rmtfs.txt /logs/pd-mapper.txt /media/esp/a51-logs/ 2>/dev/null || true; "
+        "{ ls -la /dev/video* /dev/qcom_rmtfs* 2>&1; ip link 2>&1; } > /media/esp/a51-logs/el2-net-video-${t}s.txt 2>&1 || true; "
         "ps > /media/esp/a51-logs/ps-post-${t}s.txt 2>&1 || true; "
         "nsenter -t 1 -m -r -- /system/bin/getprop > /media/esp/a51-logs/getprop-post-${t}s.txt 2>&1 || true; "
         "nsenter -t 1 -m -r -- /system/bin/logcat -d -b all -t 2000 > /media/esp/a51-logs/logcat-post-${t}s.txt 2>&1 || true; "
@@ -660,6 +718,23 @@ def main():
 
     shutil.copy2(KERNEL_OUT / "Image", esp_dir / "A51/Image")
     shutil.copy2(KERNEL_OUT / "sc8180x-xiaomi-book-12.4.dtb", esp_dir / "A51/sc8180x-xiaomi-book-12.4.dtb")
+    if (KERNEL_OUT / "sc8180x-xiaomi-book-12.4-el2.dtb").is_file():
+        shutil.copy2(KERNEL_OUT / "sc8180x-xiaomi-book-12.4-el2.dtb", esp_dir / "A51/sc8180x-xiaomi-book-12.4-el2.dtb")
+    if (WORK / "out/el2/a51-el2launch.efi").is_file():
+        shutil.copy2(WORK / "out/el2/a51-el2launch.efi", esp_dir / "A51/a51-el2launch.efi")
+    if (WORK / "out/el2/a51-qebspil.efi").is_file():
+        shutil.copy2(WORK / "out/el2/a51-qebspil.efi", esp_dir / "A51/a51-qebspil.efi")
+    if (DONOR_ESP / "EFI/SQ2Nat/tcblaunch.exe").is_file():
+        shutil.copy2(DONOR_ESP / "EFI/SQ2Nat/tcblaunch.exe", esp_dir / "tcblaunch.exe")
+    # Stage Book S DSP firmware on ESP /firmware/qcom/XIAOMI/BOOK124/ for a51-qebspil.efi EL2 preboot
+    esp_fw_dst = esp_dir / "firmware/qcom/XIAOMI/BOOK124"
+    book124_src = FW_DROPIN / "qcom/XIAOMI/BOOK124"
+    if book124_src.is_dir():
+        esp_fw_dst.mkdir(parents=True, exist_ok=True)
+        for mbn in ("qcadsp8180.mbn", "qccdsp8180.mbn", "qcslpi8180.mbn", "qcmpss8180_nm.mbn"):
+            src_mbn = book124_src / mbn
+            if src_mbn.is_file():
+                shutil.copy2(src_mbn, esp_fw_dst / mbn)
     shutil.copy2(initramfs_gz, esp_dir / "A51/initramfs.cpio.gz")
     (esp_dir / "A51-IMAGE.txt").write_text(
         "A51_GOOGLEBOOK_IMAGE=1\n"
@@ -672,6 +747,7 @@ def main():
         "console=tty0 loglevel=6 "
         "clk_ignore_unused pd_ignore_unused nohibernate panic=0 "
         "nvme_core.default_ps_max_latency_us=0 nvme_core.io_timeout=5 "
+        "initcall_blacklist=nvme_init modprobe.blacklist=nvme "
         "gbos.device=a51 gbos.storage=usb gbos.payload=a51 "
         "sq2.native=ssd sq2.storage=usb sq2.audio=1 sq2.vulkan=mesa "
         "lsm=selinux enforcing=0 printk.devkmsg=on"
@@ -682,28 +758,33 @@ def main():
         "insmod fat\n"
         "insmod gzio\n"
         "insmod search\n"
+        "insmod chain\n"
         "set timeout=8\n"
         "set default=0\n\n"
-        "menuentry '1. GooglebookOS Android 17 (Xiaomi Book S 12.4 a51, USB)' --id a51-android {\n"
+        "menuentry '1. GooglebookOS Android 17 (Xiaomi Book S 12.4 a51, EL2 + Venus HW Decode + KVM)' --id a51-el2 {\n"
+        "    search --no-floppy --set=root --file /A51-IMAGE.txt\n"
+        "    chainloader /A51/a51-el2launch.efi\n"
+        "}\n\n"
+        "menuentry '2. GooglebookOS Android 17 (Xiaomi Book S 12.4 a51, EL1 Fallback)' --id a51-android {\n"
         "    search --no-floppy --set=root --file /A51-IMAGE.txt\n"
         "    devicetree /A51/sc8180x-xiaomi-book-12.4.dtb\n"
         f"    linux /A51/Image {cmdline_base}\n"
         "    initrd /A51/initramfs.cpio.gz\n"
         "}\n\n"
-        "menuentry '2. GooglebookOS a51 Debug / Rescue Shell (USB)' --id a51-rescue {\n"
+        "menuentry '3. GooglebookOS a51 Debug / Rescue Shell (USB)' --id a51-rescue {\n"
         "    search --no-floppy --set=root --file /A51-IMAGE.txt\n"
         "    devicetree /A51/sc8180x-xiaomi-book-12.4.dtb\n"
         f"    linux /A51/Image {cmdline_base} sq2.rescue=1 sq2.debug=1\n"
         "    initrd /A51/initramfs.cpio.gz\n"
         "}\n\n"
-        "menuentry '3. Windows Boot Manager' --id win {\n"
+        "menuentry '4. Windows Boot Manager' --id win {\n"
         "    insmod part_gpt\n"
         "    insmod fat\n"
         "    search --no-floppy --file --set=root /EFI/Microsoft/Boot/bootmgfw.efi\n"
         "    chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n"
         "}\n\n"
-        "menuentry '4. Power off' { halt }\n"
-        "menuentry '5. Reboot' { reboot }\n"
+        "menuentry '5. Power off' { halt }\n"
+        "menuentry '6. Reboot' { reboot }\n"
     )
 
     embed_cfg = OUT_DIR / "embed.cfg"
@@ -718,7 +799,7 @@ def main():
     grub_mods = (
         "normal search search_fs_file search_fs_uuid search_label part_gpt "
         "part_msdos fat ext2 exfat configfile linux fdt efi_gop all_video "
-        "gfxterm gfxmenu font video terminal test echo true sleep reboot halt gzio"
+        "gfxterm gfxmenu font video terminal test echo true sleep reboot halt gzio chain"
     ).split()
     run([
         str(GRUB_BLD / "grub-mkimage"),
@@ -739,7 +820,12 @@ def main():
         esp_img.unlink()
     run(["dd", "if=/dev/zero", f"of={esp_img}", "bs=1M", "count=1024", "status=none"])
     run(["mkfs.vfat", "-F", "32", "-n", "A51ESP", str(esp_img)])
-    run(["mcopy", "-i", str(esp_img), "-s", str(esp_dir / "EFI"), str(esp_dir / "A51"), str(esp_dir / "A51-IMAGE.txt"), "::/"])
+    mcopy_items = [str(esp_dir / "EFI"), str(esp_dir / "A51"), str(esp_dir / "A51-IMAGE.txt")]
+    if (esp_dir / "tcblaunch.exe").is_file():
+        mcopy_items.append(str(esp_dir / "tcblaunch.exe"))
+    if (esp_dir / "firmware").is_dir():
+        mcopy_items.append(str(esp_dir / "firmware"))
+    run(["mcopy", "-i", str(esp_img), "-s", *mcopy_items, "::/"])
 
     print("== 5. Assemble 8 GiB a51-googlebookos-usb.img ==")
     shutil.copyfile(DONOR_IMG, OUT_IMG)

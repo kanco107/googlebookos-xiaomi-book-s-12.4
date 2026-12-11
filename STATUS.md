@@ -4,7 +4,7 @@
 
 ## 总体状态
 
-阶段：**G2/G3 达成（外置 USB 已实机启动 GooglebookOS Android 17 桌面，核心日常硬件全部跑通）**
+阶段：**G6 达成（内置 238 GB NVMe 单盘 Windows 11 + GooglebookOS Android 17 双系统实机跑通，全部核心日常硬件就绪）**
 
 - 已基于 Linux `6.18.60` + GooglebookOS v1.0.2（Android 17 `mica 16833189 / 286.R2`）在外置 64 GB SanDisk USB 3.0 启动盘上成功点亮并进入 **Xiaomi Book S 12.4** Android 17 横屏桌面。
 - 内部 NVMe、Windows 分区、Windows ESP、UEFI 启动项及 Secure Boot **全程未被修改**。
@@ -40,10 +40,12 @@
     - Linux 在 EL2 下启用 **KVM VHE**（`/dev/kvm`），无损 attach 全部 4 个 DSP，WCN3990 Wi-Fi（`ath10k_snoc`）与蓝牙、电量、自动旋转、自动亮度全部在线；
     - `venus-core.ko`（`sq2_no_tz=1`，使用 `0x8c400000` 独立 `no-map` 区域 + SMMU SID `0x2342` + `full_image_video.py --ensure-venus-hooks` 补齐能力导出与休眠/PM 钩子）+ `venus-dec.ko` 与前后双摄完全共存，拉起 `sq2-omx`（`running`），向 Android 注册全部 5 项硬解：`OMX.qcom.video.decoder.{avc,hevc,vp8,vp9,mpeg2}`。
 
-## 尚未完成
-
-- **有线 USB ADB**：尚未验证（无线 ADB 正常）。
-- **G6 内部 NVMe 单盘双系统**：仅在外置 USB 全部稳定且用户明确批准备份方案后执行。
+  - **G6 内置 NVMe 单盘双系统（Windows 11 + Android 17）**：
+    - `A51-DualBoot-Installer.ps1`（Windows 11 原生 WPF 图形安装器）自动备份 GPT 与 UEFI 启动项，使用 Windows 原生 `Resize-Partition` 压缩 C 盘并创建独立 `A51ESP` + `super/metadata/misc/userdata`，绝不触碰原 Windows ESP；
+    - 自研横屏 UEFI 图形双系统选单 `a51-bootmenu.efi`（音量键/方向键切换 + 5 秒自动启动 + GRUB 备用）；
+    - 为 Linux 6.18.60 恢复 `&pcie2` 4-cell `iommu-map`（`0x1d00 / 0x1d01`），内置三星 NVMe EL2 秒进 Android 17，并固化首启 `Xiaomi Book S 12.4` 设备名与 `connect.rom.miui.com/generate_204` 网络连通性探测。
+- **尚未完成**：
+  - **有线 USB ADB**：尚未验证（无线 ADB 正常）。
 
 ## 安全状态
 

@@ -23,6 +23,7 @@
 | 视频硬件解码（Venus） | ✅ 正常 | 默认 **EL2 模式**下 `venus-core` (`sq2_no_tz=1` + `full_image_video.py --ensure-venus-hooks`) + `venus-dec` 与双摄共存，拉起 `sq2-omx`，向 Android 注册全部 5 项硬解（**H.264 / HEVC / VP8 / VP9 / MPEG-2**，`OMX.qcom.video.decoder.*`） |
 | EL2 & KVM 虚拟化 | ✅ 正常 | `slbounce` 切入 ARM64 EL2，内核启用 **KVM VHE**（`/dev/kvm`），GRUB 默认第 1 项启动 EL2（第 2 项保留 EL1 回退） |
 | 前后摄像头 | ✅ 正常 | 前置 5MP `GC5035`（`CSIPHY2` 2-lane，色彩与黑电平校准）+ 后置 13MP `S5K3L6`（`CSIPHY0` 4-lane，`provider` 方向补丁 + `GT9769T` VCM 原厂阻尼参数与亮度归一化 CDAF 自动对焦） |
+| 内置 NVMe 单盘双系统 | ✅ 正常 | Windows 11 图形化双系统安装器（`A51-DualBoot-Installer.ps1`）+ 横屏 UEFI 图形选单（`a51-bootmenu.efi`，音量键/方向键切换 + 5 秒自动启动）+ 4-cell `pcie2` `iommu-map`，不修改原 Windows ESP，支持一键卸载扩回 C 盘 |
 
 ## 基线来源
 

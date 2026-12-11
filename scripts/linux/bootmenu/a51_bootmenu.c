@@ -340,6 +340,56 @@ static EFI_STATUS launch_windows(EFI_HANDLE parent)
 	return st;
 }
 
+static void connect_all_controllers(void)
+{
+	EFI_HANDLE *handles = NULL;
+	UINTN count = 0;
+
+	if (!EFI_ERROR(uefi_call_wrapper(BS->LocateHandleBuffer, 5, AllHandles, NULL, NULL, &count, &handles)) && handles) {
+		for (UINTN i = 0; i < count; i++)
+			uefi_call_wrapper(BS->ConnectController, 4, handles[i], NULL, NULL, TRUE);
+		FreePool(handles);
+	}
+}
+
+static void draw_debug_touch(const Canvas *c, UINTN nptrs, UINT64 rx, UINT64 ry, UINT32 btn, INT32 lx, INT32 ly)
+{
+	char buf[80];
+	INT32 pos = 0;
+	const char *p = "Touch H=";
+	while (*p) buf[pos++] = *p++;
+	buf[pos++] = (char)('0' + (nptrs % 10));
+	p = " raw=";
+	while (*p) buf[pos++] = *p++;
+	/* print up to 5 digits of rx */
+	UINT64 v = rx; char tmp[16]; INT32 tn = 0;
+	do { tmp[tn++] = (char)('0' + (v % 10)); v /= 10; } while (v && tn < 12);
+	while (tn > 0) buf[pos++] = tmp[--tn];
+	buf[pos++] = ',';
+	v = ry; tn = 0;
+	do { tmp[tn++] = (char)('0' + (v % 10)); v /= 10; } while (v && tn < 12);
+	while (tn > 0) buf[pos++] = tmp[--tn];
+	p = " btn=";
+	while (*p) buf[pos++] = *p++;
+	buf[pos++] = (char)('0' + (btn & 7));
+	p = " xy=";
+	while (*p) buf[pos++] = *p++;
+	if (lx < 0) { buf[pos++] = '-'; lx = -lx; }
+	v = (UINT64)lx; tn = 0;
+	do { tmp[tn++] = (char)('0' + (v % 10)); v /= 10; } while (v && tn < 12);
+	while (tn > 0) buf[pos++] = tmp[--tn];
+	buf[pos++] = ',';
+	if (ly < 0) { buf[pos++] = '-'; ly = -ly; }
+	v = (UINT64)ly; tn = 0;
+	do { tmp[tn++] = (char)('0' + (v % 10)); v /= 10; } while (v && tn < 12);
+	while (tn > 0) buf[pos++] = tmp[--tn];
+	buf[pos] = '\0';
+
+	fill_rect(c, 20, (INT32)c->lh - 34, 960, 26, 0x0D1117);
+	for (INT32 i = 0; i < pos; i++)
+		draw_char(c, 24 + i * 16, (INT32)c->lh - 30, buf[i], 2, 0x484F58);
+}
+
 static void render_countdown(const Canvas *c, INT32 sel, INT32 countdown)
 {
 	UINT32 bg = 0x0D1117;
@@ -449,6 +499,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	InitializeLib(image, st);
 	uefi_call_wrapper(BS->SetWatchdogTimer, 4, 0, 0, 0, NULL);
+	/* Force UEFI to connect I2C-HID touchscreen & input DXE drivers (skipped by Fast Boot) */
+	connect_all_controllers();
 
 	read_bootmenu_cfg(image, &sel, &timeout_sec);
 	uefi_call_wrapper(BS->HandleProtocol, 3, image, &li_guid, (void **)&loaded);
@@ -517,6 +569,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	INT32 ticks = 0;
 	BOOLEAN counting = (timeout_sec > 0);
 	render_ui(&c, cards, sel, counting ? timeout_sec : 0, touch_ok);
+	draw_debug_touch(&c, ptr_count, 0, 0, 0, 0, 0);
+
+	/* Drain any stale boot-time pointer state */
+	for (UINTN i = 0; i < ptr_count; i++) {
+		A51_ABS_PTR_STATE s;
+		while (!EFI_ERROR(uefi_call_wrapper(ptrs[i]->GetState, 2, ptrs[i], &s))) {
+			last_raw_x = s.CurrentX;
+			last_raw_y = s.CurrentY;
+		}
+	}
 
 	for (;;) {
 		INT32 action = -1;
@@ -546,18 +608,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		for (UINTN i = 0; i < ptr_count; i++) {
 			A51_ABS_PTR_STATE s;
 			while (!EFI_ERROR(uefi_call_wrapper(ptrs[i]->GetState, 2, ptrs[i], &s))) {
-				BOOLEAN pressed = ((s.ActiveButtons & 1) != 0) || (s.CurrentZ > 0);
-				if (!pressed) {
+				BOOLEAN pressed = (s.ActiveButtons != 0) || (s.CurrentZ > 0);
+				BOOLEAN moved = (s.CurrentX != last_raw_x || s.CurrentY != last_raw_y);
+				if (!pressed && !moved) {
 					have_raw = FALSE;
 					continue;
 				}
-				/* Debounce held finger: only trigger on fresh touch-down */
-				if (have_raw)
-					continue;
-				last_raw_x = s.CurrentX;
-				last_raw_y = s.CurrentY;
-				have_raw = TRUE;
-
 				UINT64 rx = ptrs[i]->Mode->AbsoluteMaxX - ptrs[i]->Mode->AbsoluteMinX;
 				UINT64 ry = ptrs[i]->Mode->AbsoluteMaxY - ptrs[i]->Mode->AbsoluteMinY;
 				UINT64 nx = (s.CurrentX > ptrs[i]->Mode->AbsoluteMinX) ? (s.CurrentX - ptrs[i]->Mode->AbsoluteMinX) : 0;
@@ -570,6 +626,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 					lx = (INT32)((nx * c.lw) / rx);
 					ly = (INT32)((ny * c.lh) / ry);
 				}
+				draw_debug_touch(&c, ptr_count, s.CurrentX, s.CurrentY, s.ActiveButtons, lx, ly);
+				fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
+
+				/* Debounce held finger: only trigger card action on fresh touch-down */
+				if (have_raw && pressed)
+					continue;
+				last_raw_x = s.CurrentX;
+				last_raw_y = s.CurrentY;
+				have_raw = pressed;
+				if (!pressed && (s.CurrentX == 0 && s.CurrentY == 0))
+					continue;
+
 				counting = FALSE;
 				for (INT32 k = 0; k < 5; k++) {
 					if (pt_in_rect(lx, ly, cards[k])) {
@@ -582,7 +650,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 						break;
 					}
 				}
-				fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
 				if (action >= 0)
 					break;
 			}

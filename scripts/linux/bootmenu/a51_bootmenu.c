@@ -435,8 +435,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	INT32 sel = 0;
 	INT32 timeout_sec = 5;
 	BOOLEAN touch_ok = FALSE;
-	BOOLEAN prev_down = FALSE;
-	INT32 last_tx = -1, last_ty = -1;
+	UINT64 last_raw_x = 0, last_raw_y = 0;
+	BOOLEAN have_raw = FALSE;
 
 	InitializeLib(image, st);
 	uefi_call_wrapper(BS->SetWatchdogTimer, 4, 0, 0, 0, NULL);
@@ -533,46 +533,52 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		}
 
 		/* 2. Poll touchscreen (Absolute Pointer) */
-		BOOLEAN any_down = FALSE;
 		for (UINTN i = 0; i < ptr_count; i++) {
 			A51_ABS_PTR_STATE s;
-			if (!EFI_ERROR(uefi_call_wrapper(ptrs[i]->GetState, 2, ptrs[i], &s))) {
-				if (s.ActiveButtons & 1) {
-					UINT64 rx = ptrs[i]->Mode->AbsoluteMaxX - ptrs[i]->Mode->AbsoluteMinX;
-					UINT64 ry = ptrs[i]->Mode->AbsoluteMaxY - ptrs[i]->Mode->AbsoluteMinY;
-					UINT64 nx = (s.CurrentX > ptrs[i]->Mode->AbsoluteMinX) ? (s.CurrentX - ptrs[i]->Mode->AbsoluteMinX) : 0;
-					UINT64 ny = (s.CurrentY > ptrs[i]->Mode->AbsoluteMinY) ? (s.CurrentY - ptrs[i]->Mode->AbsoluteMinY) : 0;
-					INT32 lx, ly;
-					if (c.rot90) {
-						lx = (INT32)((ny * c.lw) / ry);
-						ly = (INT32)(c.lh - 1 - ((nx * c.lh) / rx));
-					} else {
-						lx = (INT32)((nx * c.lw) / rx);
-						ly = (INT32)((ny * c.lh) / ry);
-					}
-					any_down = TRUE;
-					last_tx = lx;
-					last_ty = ly;
-					counting = FALSE;
-					for (INT32 k = 0; k < 5; k++) {
-						if (pt_in_rect(lx, ly, cards[k]) && sel != k) {
-							sel = k;
-							redraw = TRUE;
-						}
+			while (!EFI_ERROR(uefi_call_wrapper(ptrs[i]->GetState, 2, ptrs[i], &s))) {
+				BOOLEAN pressed = ((s.ActiveButtons & 1) != 0) || (s.CurrentZ > 0);
+				BOOLEAN moved = (!have_raw || s.CurrentX != last_raw_x || s.CurrentY != last_raw_y);
+				if (!pressed && !moved)
+					continue;
+				if (!pressed && s.CurrentX == 0 && s.CurrentY == 0)
+					continue;
+				last_raw_x = s.CurrentX;
+				last_raw_y = s.CurrentY;
+				have_raw = TRUE;
+
+				UINT64 rx = ptrs[i]->Mode->AbsoluteMaxX - ptrs[i]->Mode->AbsoluteMinX;
+				UINT64 ry = ptrs[i]->Mode->AbsoluteMaxY - ptrs[i]->Mode->AbsoluteMinY;
+				UINT64 nx = (s.CurrentX > ptrs[i]->Mode->AbsoluteMinX) ? (s.CurrentX - ptrs[i]->Mode->AbsoluteMinX) : 0;
+				UINT64 ny = (s.CurrentY > ptrs[i]->Mode->AbsoluteMinY) ? (s.CurrentY - ptrs[i]->Mode->AbsoluteMinY) : 0;
+				INT32 lx, ly;
+				/* Rotate touch 90 deg CCW whenever display is landscape and digitizer is portrait (or GOP is rotated) */
+				BOOLEAN touch_rot90 = c.rot90 || (c.lw > c.lh && rx < ry);
+				if (touch_rot90) {
+					lx = (INT32)((ny * c.lw) / ry);
+					ly = (INT32)(c.lh - 1 - ((nx * c.lh) / rx));
+				} else {
+					lx = (INT32)((nx * c.lw) / rx);
+					ly = (INT32)((ny * c.lh) / ry);
+				}
+				counting = FALSE;
+				/* Draw immediate visual touch dot */
+				fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
+				for (INT32 k = 0; k < 5; k++) {
+					if (pt_in_rect(lx, ly, cards[k])) {
+						sel = k;
+						render_ui(&c, cards, sel, 0, touch_ok);
+						fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
+						uefi_call_wrapper(BS->Stall, 1, 120000); /* 120ms visual feedback */
+						action = k;
+						break;
 					}
 				}
-			}
-		}
-		if (prev_down && !any_down && last_tx >= 0) {
-			for (INT32 k = 0; k < 5; k++) {
-				if (pt_in_rect(last_tx, last_ty, cards[k])) {
-					action = k;
+				if (action >= 0)
 					break;
-				}
 			}
-			last_tx = last_ty = -1;
+			if (action >= 0)
+				break;
 		}
-		prev_down = any_down;
 
 		/* 3. Countdown timer (50 ms tick) */
 		if (counting && action < 0) {

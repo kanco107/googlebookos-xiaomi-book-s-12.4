@@ -38,11 +38,11 @@
   - **EL2 + KVM + EL2 Wi-Fi + Venus 4K 视频硬解（GRUB 默认第 1 项）**：
     - `a51-el2launch.efi`（`slbounce`）+ `a51-qebspil.efi`（标准 PAS SMC + 原生 SC8180X `cmd-db`/`apps_rsc` RPMh 投票开启 `cx.lvl / mss.lvl / xo.lvl` + 预授权 `rmtfs_mem`）在 EL1 阶段完整预启动 `ADSP / CDSP / SLPI / MPSS` 四个 DSP 后切入 EL2；
     - Linux 在 EL2 下启用 **KVM VHE**（`/dev/kvm`），无损 attach 全部 4 个 DSP，WCN3990 Wi-Fi（`ath10k_snoc`）与蓝牙、电量、自动旋转、自动亮度全部在线；
-    - `venus-core.ko`（`sq2_no_tz=1`，使用 `0x8c400000` 独立 `no-map` 区域 + SMMU SID `0x2342`）+ `venus-dec.ko` 成功拉起 `/dev/video0`（`qcom-venus-decoder`）与 `sq2-omx`，向 Android 注册 `OMX.qcom.video.decoder.avc`（最高 4K H.264 硬解）。
+    - `venus-core.ko`（`sq2_no_tz=1`，使用 `0x8c400000` 独立 `no-map` 区域 + SMMU SID `0x2342` + `full_image_video.py --ensure-venus-hooks` 补齐能力导出与休眠/PM 钩子）+ `venus-dec.ko` 与前后双摄完全共存，拉起 `sq2-omx`（`running`），向 Android 注册全部 5 项硬解：`OMX.qcom.video.decoder.{avc,hevc,vp8,vp9,mpeg2}`。
 
 ## 尚未完成
 
-- **有线 USB ADB / `sq2-omx` 与双摄共存优化**：正在排查开启摄像头后 `sq2-omx` 硬件解码服务共存问题。
+- **有线 USB ADB**：尚未验证（无线 ADB 正常）。
 - **G6 内部 NVMe 单盘双系统**：仅在外置 USB 全部稳定且用户明确批准备份方案后执行。
 
 ## 安全状态

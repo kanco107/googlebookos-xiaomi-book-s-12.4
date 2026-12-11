@@ -59,7 +59,18 @@ fws = fws.replace(old_unmap, new_unmap, 1)
 fwc.write_text(fws)
 print("  patched sq2-venus-fw.c for Book S EL2 0x8c400000 no-map region")
 PY
+python3 "$REPO/references/googlebookos_surface_pro_x/scripts/full_image_video.py" --ensure-venus-hooks "$VDIR/external/venus"
 make -C "$KDIR" ARCH=arm64 LLVM=1 CONFIG_VIDEO_QCOM_VENUS=m M="$VDIR/external/venus" -j"$(nproc)" modules
+python3 - "$VDIR/external/venus/venus-core.ko" <<'PY'
+import sys
+from pathlib import Path
+body = Path(sys.argv[1]).read_bytes()
+for sym in (b'__param_str_sq2_avc_caps\0', b'__param_str_sq2_hevc_caps\0',
+            b'__param_str_sq2_vp8_caps\0', b'__param_str_sq2_vp9_caps\0',
+            b'__param_str_sq2_mpeg2_caps\0'):
+    assert sym in body, f"Missing Venus capability export: {sym!r}"
+print("  verified venus-core.ko exports all 5 SQ2 HFI codec capability parameters")
+PY
 for ko in venus-core.ko venus-dec.ko venus-enc.ko; do
   llvm-strip --strip-unneeded "$VDIR/external/venus/$ko"
   cp -v "$VDIR/external/venus/$ko" "$VOUT/$ko"

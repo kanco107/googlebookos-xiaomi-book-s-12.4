@@ -20,7 +20,7 @@
 | 重力传感器 / 自动旋转 | ✅ 正常 | `qcslpi8180.mbn` + `QCOM_FASTRPC` + Book S 传感器配置与 `socinfo` + 轴方向校准，四方向自动旋转正常 |
 | Type-C DP 视频输出 | ✅ 正常 | `mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存、`pmic_glink_altmode` `mux=3` USB3+DP 并发与 `spx-qmp-lifecycle.patch` |
 | 自动亮度（ALS） | ✅ 正常 | SLPI `STK3A5X` 光感（`ambient_light`）经 `a51-als-feeder` + `a51_als_bridge.ko` 桥接至 `sensors.spx.so`，系统原生自动调节亮度实机正常 |
-| 视频硬件解码（Venus） | ✅ 正常 | 默认 **EL2 模式**（`a51-el2launch.efi` + `a51-qebspil.efi`）下 `venus-core` (`sq2_no_tz=1`) + `venus-dec` 拉起 `/dev/video0`（`qcom-venus-decoder`）与 `sq2-omx`，注册 `OMX.qcom.video.decoder.avc`（最高 4K H.264 硬解） |
+| 视频硬件解码（Venus） | ✅ 正常 | 默认 **EL2 模式**下 `venus-core` (`sq2_no_tz=1` + `full_image_video.py --ensure-venus-hooks`) + `venus-dec` 与双摄共存，拉起 `sq2-omx`，向 Android 注册全部 5 项硬解（**H.264 / HEVC / VP8 / VP9 / MPEG-2**，`OMX.qcom.video.decoder.*`） |
 | EL2 & KVM 虚拟化 | ✅ 正常 | `slbounce` 切入 ARM64 EL2，内核启用 **KVM VHE**（`/dev/kvm`），GRUB 默认第 1 项启动 EL2（第 2 项保留 EL1 回退） |
 | 前后摄像头 | ✅ 正常 | 前置 5MP `GC5035`（`CSIPHY2` 2-lane，色彩与黑电平校准）+ 后置 13MP `S5K3L6`（`CSIPHY0` 4-lane，`provider` 方向补丁 + `GT9769T` VCM 原厂阻尼参数与亮度归一化 CDAF 自动对焦） |
 

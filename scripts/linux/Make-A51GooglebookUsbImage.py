@@ -836,13 +836,13 @@ def main():
         shutil.copy2(DONOR_ESP / "EFI/SQ2Nat/tcblaunch.exe", esp_dir / "tcblaunch.exe")
     # Stage Book S DSP firmware on ESP /firmware/qcom/XIAOMI/BOOK124/ for a51-qebspil.efi EL2 preboot
     esp_fw_dst = esp_dir / "firmware/qcom/XIAOMI/BOOK124"
-    book124_src = FW_DROPIN / "qcom/XIAOMI/BOOK124"
-    if book124_src.is_dir():
-        esp_fw_dst.mkdir(parents=True, exist_ok=True)
-        for mbn in ("qcadsp8180.mbn", "qccdsp8180.mbn", "qcslpi8180.mbn", "qcmpss8180_nm.mbn"):
-            src_mbn = book124_src / mbn
-            if src_mbn.is_file():
-                shutil.copy2(src_mbn, esp_fw_dst / mbn)
+    book124_src = FW_DROPIN / "XIAOMI/BOOK124"
+    assert book124_src.is_dir(), f"Missing {book124_src}"
+    esp_fw_dst.mkdir(parents=True, exist_ok=True)
+    for mbn in ("qcadsp8180.mbn", "qccdsp8180.mbn", "qcslpi8180.mbn", "qcmpss8180_nm.mbn"):
+        src_mbn = book124_src / mbn
+        assert src_mbn.is_file(), f"Missing DSP firmware for EL2 preboot: {src_mbn}"
+        shutil.copy2(src_mbn, esp_fw_dst / mbn)
     shutil.copy2(initramfs_gz, esp_dir / "A51/initramfs.cpio.gz")
     (esp_dir / "A51-IMAGE.txt").write_text(
         "A51_GOOGLEBOOK_IMAGE=1\n"

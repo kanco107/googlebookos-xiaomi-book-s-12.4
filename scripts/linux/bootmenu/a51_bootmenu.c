@@ -456,9 +456,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	c.phys_h = gop->Mode->Info->VerticalResolution;
 	c.stride = gop->Mode->Info->PixelsPerScanLine;
 	c.rgb = (gop->Mode->Info->PixelFormat == PixelRedGreenBlueReserved8BitPerColor);
-	c.rot90 = (c.phys_h > c.phys_w);
-	c.lw = c.rot90 ? c.phys_h : c.phys_w;
-	c.lh = c.rot90 ? c.phys_w : c.phys_h;
+	/* UEFI GOP on Book S already matches UEFI Print() horizontal X / vertical Y */
+	c.rot90 = FALSE;
+	c.lw = c.phys_w;
+	c.lh = c.phys_h;
 
 	/* Locate all UEFI touchscreen (Absolute Pointer) handles */
 	{
@@ -550,16 +551,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 				UINT64 ry = ptrs[i]->Mode->AbsoluteMaxY - ptrs[i]->Mode->AbsoluteMinY;
 				UINT64 nx = (s.CurrentX > ptrs[i]->Mode->AbsoluteMinX) ? (s.CurrentX - ptrs[i]->Mode->AbsoluteMinX) : 0;
 				UINT64 ny = (s.CurrentY > ptrs[i]->Mode->AbsoluteMinY) ? (s.CurrentY - ptrs[i]->Mode->AbsoluteMinY) : 0;
-				INT32 lx, ly;
-				/* Rotate touch 90 deg CCW whenever display is landscape and digitizer is portrait (or GOP is rotated) */
-				BOOLEAN touch_rot90 = c.rot90 || (c.lw > c.lh && rx < ry);
-				if (touch_rot90) {
-					lx = (INT32)((ny * c.lw) / ry);
-					ly = (INT32)(c.lh - 1 - ((nx * c.lh) / rx));
-				} else {
-					lx = (INT32)((nx * c.lw) / rx);
-					ly = (INT32)((ny * c.lh) / ry);
-				}
+				INT32 lx = (INT32)((nx * c.lw) / rx);
+				INT32 ly = (INT32)((ny * c.lh) / ry);
 				counting = FALSE;
 				/* Draw immediate visual touch dot */
 				fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);

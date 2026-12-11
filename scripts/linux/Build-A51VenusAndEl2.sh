@@ -93,6 +93,13 @@ cat > "$KDTS/sc8180x-xiaomi-book-12.4-el2.dts" <<'DTS'
 	status = "disabled";
 };
 
+/* Linux 6.18 of_map_id() requires 4-cell iommu-map entries (not 5-cell from 6.19+).
+ * Restore 4-cell mapping for pcie2 (internal NVMe) so SMMU maps SIDs 0x1d00/0x1d01 in EL2. */
+&pcie2 {
+	iommu-map = <0x0   &apps_smmu 0x1d00 0x1>,
+		    <0x100 &apps_smmu 0x1d01 0x1>;
+};
+
 &remoteproc_adsp {
 	qcom,broken-reset;
 };

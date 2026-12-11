@@ -340,6 +340,37 @@ static EFI_STATUS launch_windows(EFI_HANDLE parent)
 	return st;
 }
 
+static void render_countdown(const Canvas *c, INT32 sel, INT32 countdown)
+{
+	UINT32 bg = 0x0D1117;
+	UINT32 muted = 0x8B949E;
+	UINT32 amber = 0xF59E0B;
+	INT32 s_sub = (c->lw >= 2000) ? 3 : 2;
+	INT32 fy = (INT32)c->lh - (INT32)c->lh / 11;
+
+	fill_rect(c, 0, fy - 6, (INT32)c->lw, 8 * s_sub + 16, bg);
+	if (countdown > 0) {
+		char msg[64];
+		const char *target = (sel == 1) ? "Windows 11" : "Android 17";
+		INT32 pos = 0;
+		const char *p1 = "Auto-booting ";
+		const char *p2 = " in ";
+		while (*p1) msg[pos++] = *p1++;
+		while (*target) msg[pos++] = *target++;
+		while (*p2) msg[pos++] = *p2++;
+		if (countdown >= 10) msg[pos++] = (char)('0' + (countdown / 10));
+		msg[pos++] = (char)('0' + (countdown % 10));
+		msg[pos++] = 's';
+		msg[pos++] = '.';
+		msg[pos++] = '.';
+		msg[pos++] = '.';
+		msg[pos] = '\0';
+		draw_text_centered(c, (INT32)c->lw / 2, fy, msg, s_sub, amber);
+	} else {
+		draw_text_centered(c, (INT32)c->lw / 2, fy, "Tap selected card again (or press Enter) to boot", s_sub, muted);
+	}
+}
+
 static void render_ui(const Canvas *c, Rect cards[5], INT32 sel, INT32 countdown, BOOLEAN touch_ok)
 {
 	UINT32 bg = 0x0D1117;
@@ -359,7 +390,7 @@ static void render_ui(const Canvas *c, Rect cards[5], INT32 sel, INT32 countdown
 	INT32 s_sub   = (c->lw >= 2000) ? 3 : 2;
 	draw_text_centered(c, (INT32)c->lw / 2, (INT32)c->lh / 11, "Xiaomi Book S 12.4", s_title, fg);
 	draw_text_centered(c, (INT32)c->lw / 2, (INT32)c->lh / 11 + 8 * s_title + 20,
-			   touch_ok ? "Tap an OS to boot  (or Arrow + Enter)" : "Use Arrow / Volume keys + Enter",
+			   touch_ok ? "Tap an OS to select, tap again to boot (or Arrow + Enter)" : "Use Arrow / Volume keys + Enter",
 			   s_sub, muted);
 
 	/* Two main OS cards */
@@ -369,7 +400,6 @@ static void render_ui(const Canvas *c, Rect cards[5], INT32 sel, INT32 countdown
 		UINT32 accent = (idx == 0) ? green : blue;
 		fill_rect(c, r.x, r.y, r.w, r.h, active ? card_sel_bg : card_bg);
 		stroke_rect(c, r.x, r.y, r.w, r.h, active ? 8 : 3, active ? accent : border_idle);
-		/* Top accent bar */
 		fill_rect(c, r.x, r.y, r.w, 12, accent);
 
 		INT32 icx = r.x + r.w / 2;
@@ -397,28 +427,7 @@ static void render_ui(const Canvas *c, Rect cards[5], INT32 sel, INT32 countdown
 				   active ? fg : muted);
 	}
 
-	/* Countdown footer */
-	INT32 fy = (INT32)c->lh - (INT32)c->lh / 11;
-	if (countdown > 0) {
-		char msg[64];
-		const char *target = (sel == 1) ? "Windows 11" : "Android 17";
-		INT32 pos = 0;
-		const char *p1 = "Auto-booting ";
-		const char *p2 = " in ";
-		while (*p1) msg[pos++] = *p1++;
-		while (*target) msg[pos++] = *target++;
-		while (*p2) msg[pos++] = *p2++;
-		if (countdown >= 10) msg[pos++] = (char)('0' + (countdown / 10));
-		msg[pos++] = (char)('0' + (countdown % 10));
-		msg[pos++] = 's';
-		msg[pos++] = '.';
-		msg[pos++] = '.';
-		msg[pos++] = '.';
-		msg[pos] = '\0';
-		draw_text_centered(c, (INT32)c->lw / 2, fy, msg, s_sub, amber);
-	} else {
-		draw_text_centered(c, (INT32)c->lw / 2, fy, "Select an option to continue", s_sub, muted);
-	}
+	render_countdown(c, sel, countdown);
 }
 
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -456,10 +465,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	c.phys_h = gop->Mode->Info->VerticalResolution;
 	c.stride = gop->Mode->Info->PixelsPerScanLine;
 	c.rgb = (gop->Mode->Info->PixelFormat == PixelRedGreenBlueReserved8BitPerColor);
-	/* UEFI GOP on Book S already matches UEFI Print() horizontal X / vertical Y */
-	c.rot90 = FALSE;
-	c.lw = c.phys_w;
-	c.lh = c.phys_h;
+	/* Book S panel is physically 1600x2560 portrait; rotate 90 deg CCW to 2560x1600 landscape */
+	c.rot90 = (c.phys_h > c.phys_w);
+	c.lw = c.rot90 ? c.phys_h : c.phys_w;
+	c.lh = c.rot90 ? c.phys_w : c.phys_h;
 
 	/* Locate all UEFI touchscreen (Absolute Pointer) handles */
 	{
@@ -538,10 +547,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			A51_ABS_PTR_STATE s;
 			while (!EFI_ERROR(uefi_call_wrapper(ptrs[i]->GetState, 2, ptrs[i], &s))) {
 				BOOLEAN pressed = ((s.ActiveButtons & 1) != 0) || (s.CurrentZ > 0);
-				BOOLEAN moved = (!have_raw || s.CurrentX != last_raw_x || s.CurrentY != last_raw_y);
-				if (!pressed && !moved)
+				if (!pressed) {
+					have_raw = FALSE;
 					continue;
-				if (!pressed && s.CurrentX == 0 && s.CurrentY == 0)
+				}
+				/* Debounce held finger: only trigger on fresh touch-down */
+				if (have_raw)
 					continue;
 				last_raw_x = s.CurrentX;
 				last_raw_y = s.CurrentY;
@@ -551,21 +562,27 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 				UINT64 ry = ptrs[i]->Mode->AbsoluteMaxY - ptrs[i]->Mode->AbsoluteMinY;
 				UINT64 nx = (s.CurrentX > ptrs[i]->Mode->AbsoluteMinX) ? (s.CurrentX - ptrs[i]->Mode->AbsoluteMinX) : 0;
 				UINT64 ny = (s.CurrentY > ptrs[i]->Mode->AbsoluteMinY) ? (s.CurrentY - ptrs[i]->Mode->AbsoluteMinY) : 0;
-				INT32 lx = (INT32)((nx * c.lw) / rx);
-				INT32 ly = (INT32)((ny * c.lh) / ry);
+				INT32 lx, ly;
+				if (c.rot90) {
+					lx = (INT32)((ny * c.lw) / ry);
+					ly = (INT32)(c.lh - 1 - ((nx * c.lh) / rx));
+				} else {
+					lx = (INT32)((nx * c.lw) / rx);
+					ly = (INT32)((ny * c.lh) / ry);
+				}
 				counting = FALSE;
-				/* Draw immediate visual touch dot */
-				fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
 				for (INT32 k = 0; k < 5; k++) {
 					if (pt_in_rect(lx, ly, cards[k])) {
-						sel = k;
-						render_ui(&c, cards, sel, 0, touch_ok);
-						fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
-						uefi_call_wrapper(BS->Stall, 1, 120000); /* 120ms visual feedback */
-						action = k;
+						if (sel == k) {
+							action = k;
+						} else {
+							sel = k;
+							redraw = TRUE;
+						}
 						break;
 					}
 				}
+				fill_rect(&c, lx - 10, ly - 10, 20, 20, 0xF59E0B);
 				if (action >= 0)
 					break;
 			}
@@ -573,7 +590,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 				break;
 		}
 
-		/* 3. Countdown timer (50 ms tick) */
+		/* 3. Countdown timer (50 ms tick) — update ONLY the footer strip (zero flicker) */
 		if (counting && action < 0) {
 			ticks++;
 			if (ticks >= 20) {
@@ -582,7 +599,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 				if (timeout_sec <= 0)
 					action = sel;
 				else
-					redraw = TRUE;
+					render_countdown(&c, sel, timeout_sec);
 			}
 		}
 

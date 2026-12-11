@@ -52,11 +52,17 @@ for attempt in $(seq 1 45); do
     for p in /sys/class/block/*; do
         [ -f "$p/partition" ] || continue
         resolved=$(readlink -f "$p")
-        case "$resolved" in
-            */usb[0-9]*/*) ;;
-            */nvme/*) grep -q 'gbos.storage=nvme' /proc/cmdline || continue ;;
-            *) continue ;;
-        esac
+        if grep -q 'gbos.storage=nvme' /proc/cmdline; then
+            case "$resolved" in
+                */nvme/*) ;;
+                *) continue ;;
+            esac
+        else
+            case "$resolved" in
+                */usb[0-9]*/*) ;;
+                *) continue ;;
+            esac
+        fi
         partname=
         while IFS= read -r line; do
             case "$line" in PARTNAME=*) partname=${line#PARTNAME=} ;; esac
@@ -718,6 +724,15 @@ esac
         "cp -a /logs/. /media/esp/a51-logs/ 2>/dev/null || true\n"
         "dmesg > /media/esp/a51-logs/dmesg-pre-android.txt 2>&1 || true\n"
         "sync\n"
+        "( for _i in $(seq 1 60); do "
+        "if [ \"$(nsenter -t 1 -m -r -- /system/bin/getprop sys.boot_completed 2>/dev/null)\" = 1 ]; then "
+        "nsenter -t 1 -m -r -- /system/bin/settings put global device_name 'Xiaomi Book S 12.4' >/dev/null 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/settings put secure bluetooth_name 'Xiaomi Book S 12.4' >/dev/null 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/settings put global captive_portal_https_url https://connect.rom.miui.com/generate_204 >/dev/null 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/settings put global captive_portal_http_url http://connect.rom.miui.com/generate_204 >/dev/null 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/settings put global captive_portal_fallback_url http://connect.rom.miui.com/generate_204 >/dev/null 2>&1 || true; "
+        "nsenter -t 1 -m -r -- /system/bin/settings put global captive_portal_use_https 1 >/dev/null 2>&1 || true; "
+        "break; fi; sleep 2; done ) &\n"
         "( for t in 45 90 180; do "
         "sleep 45; mkdir -p /media/esp/a51-logs 2>/dev/null || true; "
         "dmesg > /media/esp/a51-logs/dmesg-post-${t}s.txt 2>&1 || true; "
@@ -815,6 +830,8 @@ def main():
         shutil.copy2(WORK / "out/el2/a51-el2launch.efi", esp_dir / "A51/a51-el2launch.efi")
     if (WORK / "out/el2/a51-qebspil.efi").is_file():
         shutil.copy2(WORK / "out/el2/a51-qebspil.efi", esp_dir / "A51/a51-qebspil.efi")
+    if (WORK / "out/el2/a51-bootmenu.efi").is_file():
+        shutil.copy2(WORK / "out/el2/a51-bootmenu.efi", esp_dir / "A51/a51-bootmenu.efi")
     if (DONOR_ESP / "EFI/SQ2Nat/tcblaunch.exe").is_file():
         shutil.copy2(DONOR_ESP / "EFI/SQ2Nat/tcblaunch.exe", esp_dir / "tcblaunch.exe")
     # Stage Book S DSP firmware on ESP /firmware/qcom/XIAOMI/BOOK124/ for a51-qebspil.efi EL2 preboot
@@ -833,6 +850,7 @@ def main():
         "android_baseline=mica-16833189-286.R2\n"
         f"kernel_release={krel}\n"
     )
+    (esp_dir / "SPX-IMAGE.txt").write_text("SPX_IMAGE_FORMAT=1\n")
 
     cmdline_base = (
         "console=tty0 loglevel=6 "
@@ -901,6 +919,47 @@ def main():
         "-o", str(esp_dir / "EFI/BOOT/BOOTAA64.EFI"),
         *grub_mods,
     ])
+    shutil.copy2(esp_dir / "EFI/BOOT/BOOTAA64.EFI", esp_dir / "EFI/BOOT/GRUBAA64.EFI")
+
+    if "--dualboot-kit" in sys.argv:
+        kit_dir = PROJ / "artifacts/dualboot-kit"
+        payload_dir = kit_dir / "payload"
+        if kit_dir.exists():
+            shutil.rmtree(kit_dir)
+        payload_dir.mkdir(parents=True)
+        shutil.copy2(PROJ / "scripts/windows/A51-DualBoot-Installer.ps1", kit_dir / "A51-DualBoot-Installer.ps1")
+        shutil.copy2(PROJ / "scripts/windows/Launch-A51DualBootInstaller.bat", kit_dir / "Launch-A51DualBootInstaller.bat")
+        shutil.copytree(esp_dir, payload_dir / "esp")
+        # Extract clean super / metadata / misc / userdata raw partition images from DONOR_IMG GPT
+        with DONOR_IMG.open("rb") as f:
+            f.seek(512)
+            hdr = f.read(512)
+            assert hdr[:8] == b"EFI PART"
+            entries_lba, num_entries, entry_size = struct.unpack_from("<QII", hdr, 72)
+            f.seek(entries_lba * 512)
+            table = f.read(num_entries * entry_size)
+            for idx in range(num_entries):
+                off = idx * entry_size
+                ptype = table[off:off+16]
+                if ptype == b"\x00" * 16:
+                    continue
+                first_lba, last_lba = struct.unpack_from("<QQ", table, off + 32)
+                pname = table[off+56:off+128].decode("utf-16le", "ignore").rstrip("\x00")
+                if pname in ("super", "metadata", "misc", "userdata"):
+                    out_p = payload_dir / f"{pname}.img"
+                    nbytes = (last_lba - first_lba + 1) * 512
+                    print(f"Extracting {pname}.img ({nbytes / 1048576:.1f} MiB)...")
+                    f.seek(first_lba * 512)
+                    rem = nbytes
+                    with out_p.open("wb") as wf:
+                        while rem > 0:
+                            chunk = f.read(min(8 * 1024 * 1024, rem))
+                            if not chunk:
+                                break
+                            wf.write(chunk)
+                            rem -= len(chunk)
+        print("DUALBOOT_KIT_DONE:", kit_dir)
+        return
 
     if "--esp-only" in sys.argv:
         print("ESP_ONLY_DONE:", esp_dir)

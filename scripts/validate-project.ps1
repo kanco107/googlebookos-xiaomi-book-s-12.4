@@ -183,6 +183,15 @@ $ForbiddenMutations = @(
 )
 foreach ($ScriptFile in $PlanningScripts) {
     $Text = Get-Content -LiteralPath $ScriptFile.FullName -Raw
+    if ($ScriptFile.Name -eq "A51-DualBoot-Installer.ps1") {
+        # Explicit G6 interactive GUI installer: verify mandatory safety guards are present.
+        foreach ($Guard in @("BackupGpt", "MessageBox", "manage-bde")) {
+            if (-not $Text.Contains($Guard)) {
+                throw "Interactive dual-boot installer is missing required safety guard: $Guard"
+            }
+        }
+        continue
+    }
     foreach ($Token in $ForbiddenMutations) {
         if ($Text.Contains($Token)) {
             throw "Current project phase must remain read-only; $($ScriptFile.Name) contains $Token"

@@ -31,6 +31,10 @@
   - **重力传感器 / 自动旋转**：`QCOM_FASTRPC=y` + Book S 传感器配置与真实 `socinfo`（`hw_platform=CLS`, `soc_id=340`）+ 轴方向校准，四方向自动旋转实机正常；
   - **自动亮度（ALS）**：自研零 NDK 桥接方案（`a51_als_bridge.ko` 注册虚拟 `"spx-tcs3430"` IIO 设备 + `a51-als-feeder` 订阅 SLPI SSC `ambient_light` 并反演 `spx-tcs3430-golden.bin` 校准表），系统原生自动亮度实机正常；
   - **Type-C DP 视频输出**：`mdss_dp0` ↔ `usb_prim_qmpphy`、`usbprim-sbu-mux`、`aux-hpd-bridge` 开机 HPD 缓存重放、`pmic_glink_altmode` `mux==3`（USB3+DP 并发）补丁与 `spx-qmp-lifecycle.patch`，外接显示器实机点亮正常；
+  - **前后双摄与后置自动对焦**：
+    - `Build-A51Camera.sh` 构建 SC8180X `qcom-camss`、`camcc-sc8180x`、`i2c-qcom-cci`、`qcom_spmi-regulator` 与 Book S 传感器驱动；
+    - **前置 5MP `GC5035`**（`CCI0 bus 1 @ 0x37` → `CSIPHY2` 2-lane）：修复 180° 翻转、`BGGR` 裁剪奇偶偏紫与硬件黑电平（`16 DN`），实机预览与拍照色彩正常；
+    - **后置 13MP `S5K3L6`**（`CCI0 bus 0 @ 0x10` → `CSIPHY0` 4-lane）：修补 `spx-camera/userspace/provider` 独立设置后摄 `ANDROID_SENSOR_ORIENTATION=0°`，并驱动 `GT9769T` VCM（采用原厂 Windows 阻尼/谐振寄存器 `0x06=0x61, 0x07=0x39` + 16 条带亮度归一化 Tenengrad CDAF），实现远近静音自动对焦。
   - **EL2 + KVM + EL2 Wi-Fi + Venus 4K 视频硬解（GRUB 默认第 1 项）**：
     - `a51-el2launch.efi`（`slbounce`）+ `a51-qebspil.efi`（标准 PAS SMC + 原生 SC8180X `cmd-db`/`apps_rsc` RPMh 投票开启 `cx.lvl / mss.lvl / xo.lvl` + 预授权 `rmtfs_mem`）在 EL1 阶段完整预启动 `ADSP / CDSP / SLPI / MPSS` 四个 DSP 后切入 EL2；
     - Linux 在 EL2 下启用 **KVM VHE**（`/dev/kvm`），无损 attach 全部 4 个 DSP，WCN3990 Wi-Fi（`ath10k_snoc`）与蓝牙、电量、自动旋转、自动亮度全部在线；
@@ -38,7 +42,7 @@
 
 ## 尚未完成
 
-- **前后摄像头、有线 USB ADB**：尚未适配/验证。
+- **有线 USB ADB / `sq2-omx` 与双摄共存优化**：正在排查开启摄像头后 `sq2-omx` 硬件解码服务共存问题。
 - **G6 内部 NVMe 单盘双系统**：仅在外置 USB 全部稳定且用户明确批准备份方案后执行。
 
 ## 安全状态

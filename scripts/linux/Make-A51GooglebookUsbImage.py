@@ -520,6 +520,97 @@ esac
             os.chmod(ers, 0o755)
             print("Patched bin/el2-rmtfs-start for Book S qcmpss8180_nm.mbn")
 
+    # 3i. Install Book S 12.4 camera modules (GC5035 front + S5K3L6 rear + SC8180X CAMSS)
+    cam_out = WORK / "out/camera"
+    cam_dst = root / "etc/spx-camera/modules"
+    if cam_out.is_dir():
+        cam_mods = [
+            "qcom_spmi-regulator.ko",
+            "camcc-sc8180x.ko",
+            "i2c-qcom-cci.ko",
+            "v4l2-cci.ko",
+            "a51_gc5035.ko",
+            "a51_s5k3l6.ko",
+            "videobuf2-dma-sg.ko",
+            "qcom-camss.ko",
+        ]
+        if all((cam_out / m).is_file() for m in cam_mods):
+            if cam_dst.is_dir():
+                for old_ko in cam_dst.glob("*.ko"):
+                    old_ko.unlink()
+            else:
+                cam_dst.mkdir(parents=True, exist_ok=True)
+            for m in cam_mods:
+                shutil.copy2(cam_out / m, cam_dst / m)
+            cb = root / "bin/spx-camera-boot"
+            cb.write_text(
+                "#!/bin/busybox sh\n"
+                "# Xiaomi Book S 12.4 (a51): bring up GC5035 (front) + S5K3L6 (rear) + SC8180X CAMSS.\n"
+                "set -eu\n"
+                "export PATH=/bin:/sbin\n"
+                "case \" $(cat /proc/cmdline) \" in *' sq2.camera=0 '*|*' sq2.rescue=1 '*) exit 0;; esac\n"
+                "node=/sys/firmware/devicetree/base/soc@0/isp@acb3000/compatible\n"
+                "[ -r \"$node\" ] || exit 0\n"
+                "grep -q 'qcom,sc8180x-camss' \"$node\" || exit 0\n"
+                "for m in videodev videobuf2-common videobuf2-memops videobuf2-v4l2 v4l2-async v4l2-fwnode; do\n"
+                "    modprobe \"$m\" || true\n"
+                "done\n"
+                "for m in qcom_spmi-regulator camcc-sc8180x i2c-qcom-cci v4l2-cci a51_gc5035 a51_s5k3l6 videobuf2-dma-sg qcom-camss; do\n"
+                "    name=$(echo \"$m\" | tr '-' '_')\n"
+                "    [ -d \"/sys/module/$name\" ] || insmod \"/etc/spx-camera/modules/$m.ko\" || echo \"A51_CAM_INSMOD_FAIL $m\"\n"
+                "done\n"
+                "echo A51_CAMERA_BOOT_DONE\n"
+            )
+            os.chmod(cb, 0o755)
+            cs = root / "bin/spx-camera-stage"
+            if cs.is_file():
+                cst = cs.read_text()
+                old_check = (
+                    'for sensor in ov5693 ov13858; do\n'
+                    '    set -- /sys/bus/i2c/drivers/"$sensor"/*-*\n'
+                    '    [ -e "$1/name" ] || exit 0\n'
+                    'done'
+                )
+                new_check = (
+                    'found_any=0\n'
+                    'for sensor in ov5693 ov13858; do\n'
+                    '    set -- /sys/bus/i2c/drivers/"$sensor"/*-*\n'
+                    '    if [ -e "$1/name" ]; then\n'
+                    '        echo "A51_CAM_BOUND $sensor=$1"\n'
+                    '        found_any=1\n'
+                    '    else\n'
+                    '        echo "A51_CAM_MISSING $sensor"\n'
+                    '    fi\n'
+                    'done\n'
+                    '[ "$found_any" = 1 ] || exit 0'
+                )
+                if old_check in cst:
+                    cst = cst.replace(old_check, new_check, 1)
+                    cs.write_text(cst)
+                    os.chmod(cs, 0o755)
+            # Patch spx-camera-provider characteristics(bool front):
+            # Set ANDROID_SENSOR_ORIENTATION = front ? 180 : 0 (Book S rear S5K3L6 is mounted at 0 deg).
+            cam_prov = root / "etc/spx-camera/userspace/provider"
+            if cam_prov.is_file():
+                pb = bytearray(cam_prov.read_bytes())
+                # 0x60678 (file 0x5c678): mov w8, #0xb4; str w8, [sp, #0x60]
+                old_ori = bytes.fromhex("88168052e86300b9")
+                assert pb[0x5c678:0x5c680] == old_ori, "Unexpected provider orientation bytes at 0x5c678"
+                assert pb[0xf0130:0xf0140] == b"\x00" * 16, "Expected 16-byte zero padding at 0xf0130"
+                # Jump 0x60678 -> 0xf4130 (b +0x93ab8 = 0x14024eae)
+                pb[0x5c678:0x5c67c] = bytes.fromhex("ae4e0214")
+                # 0xf4130: mov w8, #0xb4; mul w8, w8, w20; str w8, [sp, #0x60]; b 0x60680
+                pb[0xf0130:0xf0140] = bytes.fromhex("88168052087d141be86300b951b1fd17")
+                # Extend RX LOAD segment (phdr[3] at offset 0x40 + 3*56 = 0xe8) filesz & memsz by 0x10
+                import struct as _struct
+                p_filesz, p_memsz = _struct.unpack_from("<QQ", pb, 0xe8 + 32)
+                assert p_filesz == 0x9b160 and p_memsz == 0x9b160, f"Unexpected RX LOAD size {hex(p_filesz)}"
+                _struct.pack_into("<QQ", pb, 0xe8 + 32, 0x9b170, 0x9b170)
+                cam_prov.write_bytes(bytes(pb))
+                os.chmod(cam_prov, 0o755)
+                print("Patched etc/spx-camera/userspace/provider: rear SENSOR_ORIENTATION 180 -> 0 (front stays 180)")
+            print("Installed Book S camera modules (GC5035 + S5K3L6 + CAMSS) and patched bin/spx-camera-boot/stage")
+
     # 4. Patch /init for Book S (fail-safe logging, bypass NVMe-exists fail on USB boot, drop Surface modules)
     init_p = root / "init"
     init_s = init_p.read_text()

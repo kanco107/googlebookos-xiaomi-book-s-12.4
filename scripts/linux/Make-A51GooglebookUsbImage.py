@@ -349,6 +349,19 @@ def patch_initramfs(root: Path, krel: str, mods_src: Path):
     sdedrm_so.write_bytes(so_bytes.replace(old_seq, new_seq, 1))
     print("Patched libsdedrm.so: DRMConnector::GetInfo primary check eDP(14) -> DSI(16)")
 
+    # 3b2. Patch vendor.qti.hardware.display.allocator-service QuestAllocator::supports():
+    # Allow RGBA_8888 + VIDEO_ENCODER (0x10000) combined with GPU_RENDER_TARGET|GPU_TEXTURE|CPU_READ (0x10303)
+    # for Android VirtualDisplay screen recording (instead of rejecting anything other than 0x10033).
+    alloc_bin = root / "etc/sq2-qti-system/root/bin/hw/vendor.qti.hardware.display.allocator-service"
+    assert alloc_bin.is_file(), f"Missing {alloc_bin}"
+    alloc_bytes = alloc_bin.read_bytes()
+    old_alloc = bytes.fromhex("130180363f050071e8031f2a21ffff546a0680522a00a0727f020aeba1feff54")
+    new_alloc = bytes.fromhex("130180363f050071e8031f2a21ffff546a0680522a00a0727f020aeb1f2003d5")
+    assert alloc_bytes.count(old_alloc) == 1, f"Unexpected QuestAllocator::supports VIDEO_ENCODER check count: {alloc_bytes.count(old_alloc)}"
+    alloc_bin.write_bytes(alloc_bytes.replace(old_alloc, new_alloc, 1))
+    os.chmod(alloc_bin, 0o755)
+    print("Patched vendor.qti.hardware.display.allocator-service: allow RGBA_8888 + VIDEO_ENCODER + GPU (0x10303) for screen recording")
+
     # 3c. Patch bin/apply-device-info for Xiaomi Book S 12.4 landscape default + branding
     dev_info = root / "bin/apply-device-info"
     if dev_info.is_file():

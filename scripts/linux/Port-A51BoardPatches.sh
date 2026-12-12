@@ -377,6 +377,132 @@ patch_file("drivers/soc/qcom/rmtfs_mem.c", [
         "\tif (of_property_read_bool(node, \"microsoft,el2-preboot-rmtfs\")) {",
     ),
 ])
+
+# 9. qcom_battmgr.c: expose current_now (uA), charge_counter, and mWh->uAh capacity for Android healthd
+patch_file("drivers/power/supply/qcom_battmgr.c", [
+    (
+        "math64_include",
+        "#include <linux/auxiliary_bus.h>\n",
+        "#include <linux/auxiliary_bus.h>\n#include <linux/math64.h>\n",
+    ),
+    (
+        "uwh_to_uah_helper",
+        "static int qcom_battmgr_bat_get_property(struct power_supply *psy,\n",
+        "static int qcom_battmgr_uwh_to_uah(struct qcom_battmgr *battmgr, unsigned int uwh)\n"
+        "{\n"
+        "\tu64 vnom = battmgr->info.voltage_max_design;\n"
+        "\tif (vnom > 6000000)\n"
+        "\t\tvnom = 7700000;\n"
+        "\telse if (vnom > 3000000)\n"
+        "\t\tvnom = 3850000;\n"
+        "\telse if (battmgr->status.voltage_now > 2000000)\n"
+        "\t\tvnom = battmgr->status.voltage_now;\n"
+        "\telse\n"
+        "\t\tvnom = 7700000;\n"
+        "\treturn (int)div64_u64((u64)uwh * 1000000ULL, vnom);\n"
+        "}\n\n"
+        "static int qcom_battmgr_bat_get_property(struct power_supply *psy,\n",
+    ),
+    (
+        "current_and_charge_props",
+        "\tcase POWER_SUPPLY_PROP_CURRENT_NOW:\n"
+        "\t\tval->intval = battmgr->status.current_now;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_POWER_NOW:\n"
+        "\t\tval->intval = battmgr->status.power_now;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:\n"
+        "\t\tif (unit != QCOM_BATTMGR_UNIT_mAh)\n"
+        "\t\t\treturn -ENODATA;\n"
+        "\t\tval->intval = battmgr->info.design_capacity;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_FULL:\n"
+        "\t\tif (unit != QCOM_BATTMGR_UNIT_mAh)\n"
+        "\t\t\treturn -ENODATA;\n"
+        "\t\tval->intval = battmgr->info.last_full_capacity;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_EMPTY:\n"
+        "\t\tif (unit != QCOM_BATTMGR_UNIT_mAh)\n"
+        "\t\t\treturn -ENODATA;\n"
+        "\t\tval->intval = battmgr->info.capacity_low;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_NOW:\n"
+        "\t\tif (unit != QCOM_BATTMGR_UNIT_mAh)\n"
+        "\t\t\treturn -ENODATA;\n"
+        "\t\tval->intval = battmgr->status.capacity;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_COUNTER:\n"
+        "\t\tval->intval = battmgr->info.charge_count;\n"
+        "\t\tbreak;\n",
+        "\tcase POWER_SUPPLY_PROP_CURRENT_NOW:\n"
+        "\t\tif (battmgr->variant == QCOM_BATTMGR_SC8280XP ||\n"
+        "\t\t    battmgr->variant == QCOM_BATTMGR_X1E80100) {\n"
+        "\t\t\tif (battmgr->status.voltage_now > 1000000) {\n"
+        "\t\t\t\ts64 curr = div_s64((s64)battmgr->status.power_now * 1000000LL,\n"
+        "\t\t\t\t\t\t   (s32)battmgr->status.voltage_now);\n"
+        "\t\t\t\tif (battmgr->status.status == POWER_SUPPLY_STATUS_DISCHARGING && curr > 0)\n"
+        "\t\t\t\t\tcurr = -curr;\n"
+        "\t\t\t\telse if (battmgr->status.status == POWER_SUPPLY_STATUS_CHARGING && curr < 0)\n"
+        "\t\t\t\t\tcurr = -curr;\n"
+        "\t\t\t\tval->intval = (int)curr;\n"
+        "\t\t\t} else {\n"
+        "\t\t\t\tval->intval = 0;\n"
+        "\t\t\t}\n"
+        "\t\t} else {\n"
+        "\t\t\tval->intval = battmgr->status.current_now;\n"
+        "\t\t}\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_POWER_NOW:\n"
+        "\t\tval->intval = battmgr->status.power_now;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:\n"
+        "\t\tval->intval = (unit == QCOM_BATTMGR_UNIT_mWh)\n"
+        "\t\t\t? qcom_battmgr_uwh_to_uah(battmgr, battmgr->info.design_capacity)\n"
+        "\t\t\t: battmgr->info.design_capacity;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_FULL:\n"
+        "\t\tval->intval = (unit == QCOM_BATTMGR_UNIT_mWh)\n"
+        "\t\t\t? qcom_battmgr_uwh_to_uah(battmgr, battmgr->info.last_full_capacity)\n"
+        "\t\t\t: battmgr->info.last_full_capacity;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_EMPTY:\n"
+        "\t\tval->intval = (unit == QCOM_BATTMGR_UNIT_mWh)\n"
+        "\t\t\t? qcom_battmgr_uwh_to_uah(battmgr, battmgr->info.capacity_low)\n"
+        "\t\t\t: battmgr->info.capacity_low;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_NOW:\n"
+        "\t\tval->intval = (unit == QCOM_BATTMGR_UNIT_mWh)\n"
+        "\t\t\t? qcom_battmgr_uwh_to_uah(battmgr, battmgr->status.capacity)\n"
+        "\t\t\t: battmgr->status.capacity;\n"
+        "\t\tbreak;\n"
+        "\tcase POWER_SUPPLY_PROP_CHARGE_COUNTER:\n"
+        "\t\tif (battmgr->variant == QCOM_BATTMGR_SC8280XP ||\n"
+        "\t\t    battmgr->variant == QCOM_BATTMGR_X1E80100)\n"
+        "\t\t\tval->intval = (unit == QCOM_BATTMGR_UNIT_mWh)\n"
+        "\t\t\t\t? qcom_battmgr_uwh_to_uah(battmgr, battmgr->status.capacity)\n"
+        "\t\t\t\t: battmgr->status.capacity;\n"
+        "\t\telse\n"
+        "\t\t\tval->intval = battmgr->info.charge_count;\n"
+        "\t\tbreak;\n",
+    ),
+    (
+        "sc8280xp_add_current_and_counter",
+        "\tPOWER_SUPPLY_PROP_CAPACITY,\n"
+        "\tPOWER_SUPPLY_PROP_CYCLE_COUNT,\n"
+        "\tPOWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,\n"
+        "\tPOWER_SUPPLY_PROP_VOLTAGE_NOW,\n"
+        "\tPOWER_SUPPLY_PROP_POWER_NOW,\n"
+        "\tPOWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,\n",
+        "\tPOWER_SUPPLY_PROP_CAPACITY,\n"
+        "\tPOWER_SUPPLY_PROP_CYCLE_COUNT,\n"
+        "\tPOWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,\n"
+        "\tPOWER_SUPPLY_PROP_VOLTAGE_NOW,\n"
+        "\tPOWER_SUPPLY_PROP_CURRENT_NOW,\n"
+        "\tPOWER_SUPPLY_PROP_POWER_NOW,\n"
+        "\tPOWER_SUPPLY_PROP_CHARGE_COUNTER,\n"
+        "\tPOWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,\n",
+    ),
+])
 PY
 
 # 8. phy-qcom-qmp-combo.c: apply GooglebookOS QMP combo USB3+DP lifecycle patch
@@ -403,7 +529,8 @@ git add \
   drivers/soc/qcom/pmic_glink_altmode.c \
   drivers/phy/qualcomm/phy-qcom-qmp-combo.c \
   drivers/remoteproc/remoteproc_sysfs.c \
-  drivers/soc/qcom/rmtfs_mem.c
+  drivers/soc/qcom/rmtfs_mem.c \
+  drivers/power/supply/qcom_battmgr.c
 
 if git diff --cached --quiet; then
   echo "nothing to commit"

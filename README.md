@@ -89,6 +89,7 @@ python3 scripts/verify_image.py artifacts/images/a51-googlebookos-usb.img
 
 ## 关键文档
 
+- [最终生效设备树参考 (`dts/`)](dts/README.md)（`sc8180x-xiaomi-book-12.4.dts` 与 `sc8180x-xiaomi-book-12.4-el2.dts`）
 - [项目状态](STATUS.md)
 - [a51 内核与启动包 bring-up 记录](docs/a51-kernel-bringup.md)
 - [GooglebookOS 迁移设计](docs/googlebookos-adaptation.md)

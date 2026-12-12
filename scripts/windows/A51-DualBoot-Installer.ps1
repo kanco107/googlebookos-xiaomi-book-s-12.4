@@ -232,7 +232,7 @@ $PayloadDir = Join-Path $ScriptDir "payload"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Xiaomi Book S 12.4 双系统安装器 (Windows 11 + Android 17)"
-        Width="780" Height="680" MinWidth="740" MinHeight="640"
+        Width="790" Height="740" MinWidth="750" MinHeight="700"
         WindowStartupLocation="CenterScreen" Background="#0D1117" Foreground="#F0F6FC" FontFamily="Segoe UI, Microsoft YaHei UI">
     <Window.Resources>
         <Style TargetType="Button">
@@ -282,7 +282,9 @@ $PayloadDir = Join-Path $ScriptDir "payload"
         <!-- Options Card -->
         <Border Grid.Row="2" Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,12">
             <Grid>
+                <!-- Options Grid Rows -->
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -292,27 +294,36 @@ $PayloadDir = Join-Path $ScriptDir "payload"
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Size Slider -->
-                <StackPanel Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,12">
+                <!-- Android Size Slider -->
+                <StackPanel Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,10">
                     <DockPanel>
                         <TextBlock Text="分配给 Android 17 的空间：" FontSize="13" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="TxtSizeValue" Text="64 GB" FontSize="14" FontWeight="Bold" Foreground="#3DDC84" HorizontalAlignment="Right"/>
+                        <TextBlock x:Name="TxtSizeValue" Text="48 GB" FontSize="14" FontWeight="Bold" Foreground="#3DDC84" HorizontalAlignment="Right"/>
                     </DockPanel>
-                    <Slider x:Name="SliderSize" Minimum="32" Maximum="104" Value="64" TickFrequency="4" IsSnapToTickEnabled="True" Margin="0,6,0,4"/>
-                    <TextBlock x:Name="TxtSizePreview" Text="安装后 C 盘剩余约 70 GB，Android 可用空间约 58 GB" FontSize="12" Foreground="#8B949E"/>
+                    <Slider x:Name="SliderSize" Minimum="32" Maximum="104" Value="48" TickFrequency="4" IsSnapToTickEnabled="True" Margin="0,4,0,2"/>
+                </StackPanel>
+
+                <!-- Shared Partition Size Slider -->
+                <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,0,0,12">
+                    <DockPanel>
+                        <TextBlock Text="Windows ↔ Android 共享分区 (exFAT，0 GB = 不创建)：" FontSize="13" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TxtShareValue" Text="16 GB" FontSize="14" FontWeight="Bold" Foreground="#F59E0B" HorizontalAlignment="Right"/>
+                    </DockPanel>
+                    <Slider x:Name="SliderShareSize" Minimum="0" Maximum="80" Value="16" TickFrequency="4" IsSnapToTickEnabled="True" Margin="0,4,0,4"/>
+                    <TextBlock x:Name="TxtSizePreview" Text="安装后 C 盘剩余约 70 GB | Android 可用 ~42 GB | 共享盘 16 GB (Windows S: / Android SharedWithWindows)" FontSize="12" Foreground="#8B949E" TextWrapping="Wrap"/>
                 </StackPanel>
 
                 <!-- Boot UI -->
-                <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,10,8">
+                <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,0,10,8">
                     <TextBlock Text="开机引导界面风格：" FontSize="13" Margin="0,0,0,4"/>
                     <ComboBox x:Name="CmbBootUI" SelectedIndex="0">
-                        <ComboBoxItem Content="触控图形引导菜单 (a51-bootmenu.efi，推荐)"/>
+                        <ComboBoxItem Content="图形引导菜单 (a51-bootmenu.efi，音量键/方向键+5秒)"/>
                         <ComboBoxItem Content="经典 GRUB 菜单 (GRUBAA64.EFI)"/>
                     </ComboBox>
                 </StackPanel>
 
                 <!-- Default OS -->
-                <StackPanel Grid.Row="1" Grid.Column="1" Margin="10,0,0,8">
+                <StackPanel Grid.Row="2" Grid.Column="1" Margin="10,0,0,8">
                     <TextBlock Text="开机默认启动系统：" FontSize="13" Margin="0,0,0,4"/>
                     <ComboBox x:Name="CmbDefaultOS" SelectedIndex="0">
                         <ComboBoxItem Content="Android 17 (EL2 + Venus 硬解)"/>
@@ -321,7 +332,7 @@ $PayloadDir = Join-Path $ScriptDir "payload"
                 </StackPanel>
 
                 <!-- Timeout -->
-                <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,4,10,0">
+                <StackPanel Grid.Row="3" Grid.Column="0" Margin="0,4,10,0">
                     <TextBlock Text="开机菜单倒计时：" FontSize="13" Margin="0,0,0,4"/>
                     <ComboBox x:Name="CmbTimeout" SelectedIndex="1">
                         <ComboBoxItem Content="3 秒" Tag="3"/>
@@ -332,7 +343,7 @@ $PayloadDir = Join-Path $ScriptDir "payload"
                 </StackPanel>
 
                 <!-- Safety Notice -->
-                <StackPanel Grid.Row="2" Grid.Column="1" Margin="10,4,0,0" VerticalAlignment="Center">
+                <StackPanel Grid.Row="3" Grid.Column="1" Margin="10,4,0,0" VerticalAlignment="Center">
                     <TextBlock Text="安全保障：不修改 Windows ESP，安装前自动备份 GPT 与 UEFI 启动项到 C:\A51-DualBoot-Backup" FontSize="11" Foreground="#3DDC84" TextWrapping="Wrap"/>
                 </StackPanel>
             </Grid>
@@ -364,6 +375,8 @@ $TxtDiskSummary   = $win.FindName("TxtDiskSummary")
 $TxtPayloadStatus = $win.FindName("TxtPayloadStatus")
 $TxtSizeValue     = $win.FindName("TxtSizeValue")
 $SliderSize       = $win.FindName("SliderSize")
+$TxtShareValue    = $win.FindName("TxtShareValue")
+$SliderShareSize  = $win.FindName("SliderShareSize")
 $TxtSizePreview   = $win.FindName("TxtSizePreview")
 $CmbBootUI        = $win.FindName("CmbBootUI")
 $CmbDefaultOS     = $win.FindName("CmbDefaultOS")
@@ -406,8 +419,12 @@ function Refresh-Status {
     $maxAllocGB = [math]::Floor($maxAllocGB / 4) * 4
     if ($maxAllocGB -lt 32) { $maxAllocGB = 32 }
 
+    $script:MaxAllocGB = $maxAllocGB
     $SliderSize.Maximum = $maxAllocGB
     if ($SliderSize.Value -gt $maxAllocGB) { $SliderSize.Value = $maxAllocGB }
+    $maxShareGB = [math]::Max(0, $maxAllocGB - 32)
+    $SliderShareSize.Maximum = $maxShareGB
+    if ($SliderShareSize.Value -gt $maxShareGB) { $SliderShareSize.Value = $maxShareGB }
 
     $blText = if ($script:BitLockerOff) { "已关闭 (安全)" } else { "已开启 (请先关闭 BitLocker)" }
     $dbText = if ($script:DualBootInstalled) { "已安装双系统" } else { "未安装 (纯 Windows)" }
@@ -437,10 +454,18 @@ function Refresh-Status {
 function Update-SizePreview {
     if (-not $script:VolC) { return }
     $allocGB = [int]$SliderSize.Value
+    $shareGB = [int]$SliderShareSize.Value
+    if ($script:MaxAllocGB -and ($allocGB + $shareGB -gt $script:MaxAllocGB)) {
+        $shareGB = [math]::Max(0, $script:MaxAllocGB - $allocGB)
+        $SliderShareSize.Value = $shareGB
+    }
+    $totalShrinkGB = $allocGB + $shareGB
     $TxtSizeValue.Text = "$allocGB GB"
-    $cRemAfter = [math]::Round(($script:VolC.SizeRemaining / 1GB) - $allocGB, 1)
+    $TxtShareValue.Text = if ($shareGB -gt 0) { "$shareGB GB (exFAT)" } else { "0 GB (不创建)" }
+    $cRemAfter = [math]::Round(($script:VolC.SizeRemaining / 1GB) - $totalShrinkGB, 1)
     $androidDataGB = [math]::Max(1, $allocGB - 6)
-    $TxtSizePreview.Text = "安装后 C 盘剩余约 $cRemAfter GB，Android 17 用户可用空间约 $androidDataGB GB（系统+引导固定占 ~6 GB）"
+    $shareDesc = if ($shareGB -gt 0) { " | 共享盘 $shareGB GB (Windows S: / Android /sdcard/SharedWithWindows)" } else { " | 无共享盘" }
+    $TxtSizePreview.Text = "总压缩 $totalShrinkGB GB -> C 盘剩余约 $cRemAfter GB | Android 可用 ~$androidDataGB GB$shareDesc"
 }
 
 function Write-A51EspConfig([string]$driveRoot) {
@@ -524,11 +549,15 @@ function Register-UefiBootEntry([string]$espDriveLetter) {
 }
 
 $SliderSize.Add_ValueChanged({ Update-SizePreview })
+$SliderShareSize.Add_ValueChanged({ Update-SizePreview })
 
 $BtnInstall.Add_Click({
     $allocGB = [int]$SliderSize.Value
+    $shareGB = [int]$SliderShareSize.Value
+    $totalShrinkGB = $allocGB + $shareGB
+    $shareConfirm = if ($shareGB -gt 0) { "`n   + 额外创建 $shareGB GB 双系统 exFAT 共享盘 (Windows S: / Android SharedWithWindows)" } else { "" }
     $confirm = [System.Windows.MessageBox]::Show(
-        "即将执行单盘双系统安全安装：`n`n1. 自动备份 GPT 分区表与 UEFI 启动项到 C:\A51-DualBoot-Backup`n2. 使用 Windows 原生压缩把 C 盘缩小 $allocGB GB`n3. 在未分配空间新建 5 个 Android 分区并写入系统`n4. 注册独立 UEFI 引导项（不触碰原 Windows ESP）`n`n确定开始吗？",
+        "即将执行单盘双系统安全安装：`n`n1. 自动备份 GPT 分区表与 UEFI 启动项到 C:\A51-DualBoot-Backup`n2. 使用 Windows 原生压缩把 C 盘缩小 $totalShrinkGB GB（Android $allocGB GB + 共享盘 $shareGB GB）`n3. 在未分配空间新建 Android 分区并写入系统$shareConfirm`n4. 注册独立 UEFI 引导项（不触碰原 Windows ESP）`n`n确定开始吗？",
         "确认安装双系统", "YesNo", "Question"
     )
     if ($confirm -ne "Yes") { return }
@@ -545,8 +574,8 @@ $BtnInstall.Add_Click({
         Write-Log "备份完成。"
 
         $ProgBar.Value = 15
-        Write-Log "=== 2/6 使用 Windows 原生 Resize-Partition 压缩 C 盘 ($allocGB GB) ==="
-        $allocBytes = [int64]$allocGB * 1GB
+        Write-Log "=== 2/6 使用 Windows 原生 Resize-Partition 压缩 C 盘 ($totalShrinkGB GB) ==="
+        $allocBytes = [int64]$totalShrinkGB * 1GB
         $newCSize = [int64]([math]::Floor(($script:PartC.Size - $allocBytes) / 1MB) * 1MB)
         Resize-Partition -DriveLetter C -Size $newCSize
         Start-Sleep -Seconds 2
@@ -560,21 +589,29 @@ $BtnInstall.Add_Click({
         if ($gapBytes -lt 30GB) { throw "未分配空间不足 30 GB，已中止！" }
 
         $ProgBar.Value = 25
-        Write-Log "=== 3/6 在未分配空间内创建 5 个 Android 分区 ==="
+        Write-Log "=== 3/6 在未分配空间内创建 Android 分区与共享分区 ==="
         $superLen = (Get-Item (Join-Path $PayloadDir "super.img")).Length
         $superSize = [int64]([math]::Ceiling($superLen / 1MB) * 1MB)
         $metaSize  = [int64](64MB)
         $miscSize  = [int64](4MB)
         $espSize   = [int64](1024MB)
+        $shareSize = [int64]$shareGB * 1GB
         $curOff = $gapStart
 
         $pSuper = New-Partition -DiskNumber 0 -Offset $curOff -Size $superSize; $curOff += $superSize
         $pMeta  = New-Partition -DiskNumber 0 -Offset $curOff -Size $metaSize;  $curOff += $metaSize
         $pMisc  = New-Partition -DiskNumber 0 -Offset $curOff -Size $miscSize;  $curOff += $miscSize
         $pEsp   = New-Partition -DiskNumber 0 -Offset $curOff -Size $espSize;   $curOff += $espSize
-        $userSize = [int64]([math]::Floor(($gapEnd - $curOff) / 1MB) * 1MB)
-        $pUser  = New-Partition -DiskNumber 0 -Offset $curOff -Size $userSize
-        Write-Log ("已创建分区: super({0}MB), metadata(64MB), misc(4MB), A51ESP(1024MB), userdata({1}MB)" -f ($superSize/1MB), ($userSize/1MB))
+        $userSize = [int64]([math]::Floor(($gapEnd - $curOff - $shareSize) / 1MB) * 1MB)
+        $pUser  = New-Partition -DiskNumber 0 -Offset $curOff -Size $userSize;  $curOff += $userSize
+        $pShare = $null
+        if ($shareSize -gt 0) {
+            $shareActual = [int64]([math]::Floor(($gapEnd - $curOff) / 1MB) * 1MB)
+            $pShare = New-Partition -DiskNumber 0 -Offset $curOff -Size $shareActual
+            Write-Log ("已创建分区: super({0}MB), metadata(64MB), misc(4MB), A51ESP(1024MB), userdata({1}MB), A51SHARE({2}MB)" -f ($superSize/1MB), ($userSize/1MB), ($shareActual/1MB))
+        } else {
+            Write-Log ("已创建分区: super({0}MB), metadata(64MB), misc(4MB), A51ESP(1024MB), userdata({1}MB)" -f ($superSize/1MB), ($userSize/1MB))
+        }
 
         $ProgBar.Value = 32
         Write-Log "=== 4/6 写入 Android 17 分区镜像 (super / metadata / misc / userdata) ==="
@@ -611,6 +648,23 @@ $BtnInstall.Add_Click({
         $nameMap[[Guid]$pMisc.Guid]  = "misc"
         $nameMap[[Guid]$pEsp.Guid]   = "A51ESP"
         $nameMap[[Guid]$pUser.Guid]  = "userdata"
+        if ($pShare) {
+            $nameMap[[Guid]$pShare.Guid] = "A51SHARE"
+            $shareLetter = $null
+            foreach ($cand in @("S", "D", "F", "G", "H", "M")) {
+                if (-not (Get-Volume -DriveLetter $cand -ErrorAction SilentlyContinue)) { $shareLetter = $cand; break }
+            }
+            if ($shareLetter) {
+                Add-PartitionAccessPath -DiskNumber 0 -PartitionNumber $pShare.PartitionNumber -AccessPath "${shareLetter}:\"
+                Format-Volume -DriveLetter $shareLetter -FileSystem exFAT -NewFileSystemLabel "A51SHARE" -Confirm:$false | Out-Null
+                Write-Log "已格式化双系统共享盘 A51SHARE (exFAT) -> Windows 盘符 ${shareLetter}:\  |  Android 路径 /sdcard/SharedWithWindows"
+            }
+            # Disable Windows Fast Startup to keep shared exFAT clean across OS switches
+            try {
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power" -Name "HiberbootEnabled" -Value 0 -ErrorAction SilentlyContinue
+                Write-Log "已关闭 Windows 快速启动 (HiberbootEnabled=0) 以确保共享分区数据安全"
+            } catch {}
+        }
         $typeMap[[Guid]$pEsp.Guid]   = [Guid]"c12a7328-f81f-11d2-ba4b-00a0c93ec93b" # EFI System Partition
 
         Register-UefiBootEntry $espLetter
@@ -670,7 +724,7 @@ $BtnUninstall.Add_Click({
             }
         }
         $gptMap = [A51DiskHelper]::ReadGptNamesByGuid(0)
-        foreach ($n in @("userdata", "A51ESP", "misc", "metadata", "super")) {
+        foreach ($n in @("A51SHARE", "userdata", "A51ESP", "misc", "metadata", "super")) {
             if ($gptMap.ContainsKey($n)) {
                 $g = $gptMap[$n].ToString("B")
                 $p = Get-Partition -DiskNumber 0 | Where-Object { $_.Guid -eq $g } | Select-Object -First 1

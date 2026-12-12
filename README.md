@@ -27,9 +27,11 @@
 | 内置 NVMe 单盘双系统 | ✅ 正常 | Windows 11 图形化双系统安装器（`A51-DualBoot-Installer.ps1`，支持自定义大小 `A51SHARE` exFAT 双系统共享分区）+ 横屏 UEFI 图形选单（`a51-bootmenu.efi`，音量键/方向键切换 + 5 秒自动启动）+ 4-cell `pcie2` `iommu-map`，不修改原 Windows ESP，支持一键卸载扩回 C 盘 |
 | TF 卡槽（microSD） | ❌ 暂未支持 | 设备树尚未启用 `&sdhc_2`（`mmc@8804000`），内核未开启 `CONFIG_MMC_SDHCI_MSM`，且 `storage.fstab` 未配置 `voldmanaged=sdcard1:auto`（维护者暂无 TF 卡实测，欢迎 PR/协助测试） |
 | 触控笔（小米灵感触控笔） | ⚠️ 暂不可用 | Linux/Android 已识别 Himax 数字化仪 `/dev/input/event5`（`hid-over-i2c 4858:121A Stylus`，含压感/倾角/90° 旋转），但 Linux 6.18 主线缺少侧边磁吸无线充电与唤醒驱动 `renesas,ra9530`（`charger@3b`），导致无法磁吸充电与自动配对唤醒（维护者暂无手写笔实测，欢迎社区反馈 `getevent -l /dev/input/event5` 日志协助排查） |
+| 3.5mm 耳机孔 | ❌ 暂未支持 | WCD9340 驱动与耳机插拔检测节点 `/dev/input/event6`（`Xiaomi Book 12.4 Headset Jack`）已识别，但沿用的 Surface Pro X `sq2-audio` 路由仅固定输出到双扬声器（Surface Pro X 无 3.5mm 孔），尚未编写 `event6` 监听与 WCD9340 `HPHL/HPHR` 耳机通路切换脚本（维护者暂无 3.5mm 耳机实测，欢迎 PR） |
 
 ## 已知限制与待适配项（TODO）
 
+- **3.5mm 耳机孔**：需补充监听 `/dev/input/event6` 插拔事件的路由守护脚本，在插入耳机时通过 `tinymix` 切换至 WCD9340 `HPHL / HPHR` 输出通路，拔出时切回双扬声器。
 - **TF 卡（microSD）**：需从本机 ACPI DSDT 确认 `SDC2` 的 `cd-gpios` 与供电轨后，在设备树启用 `&sdhc_2`、内核启用 `CONFIG_MMC_SDHCI_MSM` 并在 `storage.fstab` 添加 `voldmanaged=sdcard1:auto`。
 - **触控笔**：需适配或移植侧边 `renesas,ra9530` 磁吸充电/唤醒驱动，并验证满电小米灵感触控笔在 `/dev/input/event5` 的上报情况。
 - **视频硬件编码 & AV1 硬解**：SC8180X 硬件本身不支持 AV1；GooglebookOS 上游目前仅提供 OMX 硬解（`libOmxVdec.so`），录屏与录像走 `c2.android.avc.encoder` CPU 软编。

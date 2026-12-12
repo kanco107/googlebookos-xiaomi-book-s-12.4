@@ -733,7 +733,6 @@ esac
         "nsenter -t 1 -m -r -- /system/bin/settings put global captive_portal_fallback_url http://connect.rom.miui.com/generate_204 >/dev/null 2>&1 || true; "
         "nsenter -t 1 -m -r -- /system/bin/settings put global captive_portal_use_https 1 >/dev/null 2>&1 || true; "
         "nsenter -t 1 -m -r -- /system/bin/settings put global disable_window_blurs 1 >/dev/null 2>&1 || true; "
-        "echo 392000000 > /sys/class/devfreq/2c00000.gpu/min_freq 2>/dev/null || true; "
         "echo 10 > /sys/class/devfreq/2c00000.gpu/polling_interval 2>/dev/null || true; "
         "for _p in /sys/devices/system/cpu/cpufreq/policy*; do echo 500 > \"$_p/schedutil/rate_limit_us\" 2>/dev/null || true; done; "
         "if [ -b /dev/block/by-name/A51SHARE ]; then "

@@ -362,6 +362,78 @@ def patch_initramfs(root: Path, krel: str, mods_src: Path):
     os.chmod(alloc_bin, 0o755)
     print("Patched vendor.qti.hardware.display.allocator-service: allow RGBA_8888 + VIDEO_ENCODER + GPU (0x10303) for screen recording")
 
+    # 3b3. Pre-populate etc/sq2-hidl/media_codecs_quest2_omx.xml with all 5 verified
+    # Book S Venus hardware decoders (avc, hevc, mpeg2, vp8, vp9) so MediaCodecListGenerator
+    # never races with --print-capabilities-xml and caches only the 1-codec avc stub.
+    omx_xml = root / "etc/sq2-hidl/media_codecs_quest2_omx.xml"
+    if omx_xml.is_file():
+        omx_xml.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<MediaCodecs><Decoders>\n'
+            ' <MediaCodec name="OMX.qcom.video.decoder.avc" type="video/avc" rank="256">\n'
+            '  <Quirk name="requires-allocate-on-input-ports" />\n'
+            '  <Quirk name="requires-allocate-on-output-ports" />\n'
+            '  <Limit name="size" min="96x96" max="8192x8192" />\n'
+            '  <Limit name="alignment" value="2x2" />\n'
+            '  <Limit name="block-size" value="16x16" />\n'
+            '  <Limit name="block-count" range="1-138240" />\n'
+            '  <Limit name="blocks-per-second" range="1-3888000" />\n'
+            '  <Limit name="frame-rate" range="1-480" />\n'
+            '  <Limit name="bitrate" range="1-220000000" />\n'
+            '  <Limit name="concurrent-instances" max="16" />\n'
+            ' </MediaCodec>\n'
+            ' <MediaCodec name="OMX.qcom.video.decoder.hevc" type="video/hevc" rank="256">\n'
+            '  <Quirk name="requires-allocate-on-input-ports" />\n'
+            '  <Quirk name="requires-allocate-on-output-ports" />\n'
+            '  <Limit name="size" min="96x96" max="8192x8192" />\n'
+            '  <Limit name="alignment" value="2x2" />\n'
+            '  <Limit name="block-size" value="16x16" />\n'
+            '  <Limit name="block-count" range="1-138240" />\n'
+            '  <Limit name="blocks-per-second" range="1-3888000" />\n'
+            '  <Limit name="frame-rate" range="1-480" />\n'
+            '  <Limit name="bitrate" range="1-220000000" />\n'
+            '  <Limit name="concurrent-instances" max="16" />\n'
+            ' </MediaCodec>\n'
+            ' <MediaCodec name="OMX.qcom.video.decoder.mpeg2" type="video/mpeg2" rank="256">\n'
+            '  <Quirk name="requires-allocate-on-input-ports" />\n'
+            '  <Quirk name="requires-allocate-on-output-ports" />\n'
+            '  <Limit name="size" min="96x96" max="1920x1920" />\n'
+            '  <Limit name="alignment" value="2x2" />\n'
+            '  <Limit name="block-size" value="16x16" />\n'
+            '  <Limit name="block-count" range="1-8160" />\n'
+            '  <Limit name="blocks-per-second" range="1-244800" />\n'
+            '  <Limit name="frame-rate" range="1-30" />\n'
+            '  <Limit name="bitrate" range="1-40000000" />\n'
+            '  <Limit name="concurrent-instances" max="16" />\n'
+            ' </MediaCodec>\n'
+            ' <MediaCodec name="OMX.qcom.video.decoder.vp8" type="video/x-vnd.on2.vp8" rank="256">\n'
+            '  <Quirk name="requires-allocate-on-input-ports" />\n'
+            '  <Quirk name="requires-allocate-on-output-ports" />\n'
+            '  <Limit name="size" min="96x96" max="4096x4096" />\n'
+            '  <Limit name="alignment" value="2x2" />\n'
+            '  <Limit name="block-size" value="16x16" />\n'
+            '  <Limit name="block-count" range="1-36864" />\n'
+            '  <Limit name="blocks-per-second" range="1-1036800" />\n'
+            '  <Limit name="frame-rate" range="1-240" />\n'
+            '  <Limit name="bitrate" range="1-100000000" />\n'
+            '  <Limit name="concurrent-instances" max="16" />\n'
+            ' </MediaCodec>\n'
+            ' <MediaCodec name="OMX.qcom.video.decoder.vp9" type="video/x-vnd.on2.vp9" rank="256">\n'
+            '  <Quirk name="requires-allocate-on-input-ports" />\n'
+            '  <Quirk name="requires-allocate-on-output-ports" />\n'
+            '  <Limit name="size" min="96x96" max="8192x8192" />\n'
+            '  <Limit name="alignment" value="2x2" />\n'
+            '  <Limit name="block-size" value="16x16" />\n'
+            '  <Limit name="block-count" range="1-138240" />\n'
+            '  <Limit name="blocks-per-second" range="1-3888000" />\n'
+            '  <Limit name="frame-rate" range="1-480" />\n'
+            '  <Limit name="bitrate" range="1-220000000" />\n'
+            '  <Limit name="concurrent-instances" max="16" />\n'
+            ' </MediaCodec>\n'
+            '</Decoders></MediaCodecs>\n'
+        )
+        print("Pre-populated etc/sq2-hidl/media_codecs_quest2_omx.xml with all 5 Venus decoders (avc/hevc/mpeg2/vp8/vp9)")
+
     # 3c. Patch bin/apply-device-info for Xiaomi Book S 12.4 landscape default + branding
     dev_info = root / "bin/apply-device-info"
     if dev_info.is_file():

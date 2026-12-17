@@ -57,6 +57,11 @@ for attempt in $(seq 1 45); do
                 */nvme/*) ;;
                 *) continue ;;
             esac
+        elif grep -q 'gbos.storage=mmc' /proc/cmdline; then
+            case "$resolved" in
+                */mmc_host/*) ;;
+                *) continue ;;
+            esac
         else
             case "$resolved" in
                 */usb[0-9]*/*) ;;
@@ -349,6 +354,21 @@ def patch_initramfs(root: Path, krel: str, mods_src: Path):
     sdedrm_so.write_bytes(so_bytes.replace(old_seq, new_seq, 1))
     print("Patched libsdedrm.so: DRMConnector::GetInfo primary check eDP(14) -> DSI(16)")
 
+    # 3b1. Patch libsdmcore.so Strategy::GetDpuOverlayIndices() so DPU hardware video
+    # underlay (kCompositionSDE) is only selected for bottom-most/fullscreen video (index == 0).
+    # In Android 17 desktop mode, windowed videos sit at index > 0 above wallpaper/other windows;
+    # forcing them to the bottom DPU underlay causes ClearClientTarget Z-order flicker.
+    sdmcore_so = root / "etc/sq2-qti-system/root/lib64/sq2-qti-display/libsdmcore.so"
+    assert sdmcore_so.is_file(), f"Missing {sdmcore_so}"
+    sdm_bytes = sdmcore_so.read_bytes()
+    # 6b568..6b57c: ldr w9,[sp,#0x3c]; ldr w10,[x8,#8]; add w8,w9,#1; str w8,[sp,#0x3c]; cmp w8,w10; b.hs 0x6ba48
+    # Patch b.hs 0x6ba48 (54002662) -> b 0x6ba48 (14000133) so only index==0 is considered.
+    old_sdm = bytes.fromhex("e93f40b90a0940b928050011e83f00b91f010a6b62260054")
+    new_sdm = bytes.fromhex("e93f40b90a0940b928050011e83f00b91f010a6b33010014")
+    assert sdm_bytes.count(old_sdm) == 1, f"Unexpected GetDpuOverlayIndices loop anchor count: {sdm_bytes.count(old_sdm)}"
+    sdmcore_so.write_bytes(sdm_bytes.replace(old_sdm, new_sdm, 1))
+    print("Patched libsdmcore.so: restrict DPU video underlay to bottom-most/fullscreen layer (index == 0)")
+
     # 3b2. Patch vendor.qti.hardware.display.allocator-service QuestAllocator::supports():
     # Allow RGBA_8888 + VIDEO_ENCODER (0x10000) combined with GPU_RENDER_TARGET|GPU_TEXTURE|CPU_READ (0x10303)
     # for Android VirtualDisplay screen recording (instead of rejecting anything other than 0x10033).
@@ -447,7 +467,10 @@ def patch_initramfs(root: Path, krel: str, mods_src: Path):
         assert density_line in di, "missing lcd_density anchor in apply-device-info"
         di = di.replace(
             density_line,
-            density_line + "\n        printf '\\n# Book S 12.4 panel is physically 1600x2560 portrait; default to landscape.\\nro.surface_flinger.primary_display_orientation=ORIENTATION_90\\n' >> \"$target\"",
+            density_line
+            + "\n        printf '\\n# Book S 12.4 panel is physically 1600x2560 portrait; default to landscape.\\nro.surface_flinger.primary_display_orientation=ORIENTATION_90\\n' >> \"$target\""
+            + "\n        printf '\\n# Book S 12.4 primary USB-C controller (usb_prim @ 0xa600000) for wired ADB/MTP.\\nsys.usb.controller=a600000.usb\\nsys.usb.configfs=1\\n' >> \"$target\""
+            + "\n        printf '\\n# Pure-RAM 100%% zstd ZRAM managed at boot; disable mmd disk writeback (loop50).\\nmmd.zram.enabled=false\\nmmd.zram.writeback.enabled=false\\n' >> \"$target\"",
         )
         dev_info.write_text(di)
         os.chmod(dev_info, 0o755)
@@ -601,12 +624,18 @@ esac
             os.chmod(ap, 0o755)
             print(f"Patched {audio_bin}: Xiaomi Book 12.4")
 
-    # 3e1. Install 3.5mm Headset Jack watcher daemon + add TF card (sdhc_2) to vold storage.fstab
+    # 3e1. Install 3.5mm Headset Jack watcher + lid/keyboard-backlight watcher + add TF card (sdhc_2) to vold storage.fstab
     jack_bin = WORK / "out/audio/a51-jack-watch"
     if jack_bin.is_file():
         shutil.copy2(jack_bin, root / "bin/a51-jack-watch")
         os.chmod(root / "bin/a51-jack-watch", 0o755)
         print("Installed bin/a51-jack-watch (3.5mm headset jack auto-router)")
+
+    lid_kbd_bin = WORK / "out/power/a51-lid-kbd-watch"
+    if lid_kbd_bin.is_file():
+        shutil.copy2(lid_kbd_bin, root / "bin/a51-lid-kbd-watch")
+        os.chmod(root / "bin/a51-lid-kbd-watch", 0o755)
+        print("Installed bin/a51-lid-kbd-watch (zero-polling SW_LID + kbd backlight + Type-C OTG daemon)")
 
     sfstab = root / "etc/sq2-usb/storage.fstab"
     if sfstab.is_file():
@@ -651,6 +680,13 @@ esac
         os.chmod(als_bin_dst, 0o755)
         print("Installed bin/a51-als-feeder")
 
+    stylus_ko = WORK / "out/stylus/ra9530-charger.ko"
+    if stylus_ko.is_file():
+        stylus_ko_dst = root / "etc/spx-sensors/modules/ra9530-charger.ko"
+        stylus_ko_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stylus_ko, stylus_ko_dst)
+        print("Installed etc/spx-sensors/modules/ra9530-charger.ko")
+
     sb = root / "bin/spx-sensors-boot"
     if sb.is_file():
         sb.write_text(
@@ -665,6 +701,9 @@ esac
             "if [ -f /etc/spx-sensors/modules/a51_als_bridge.ko ]; then\n"
             "    insmod /etc/spx-sensors/modules/a51_als_bridge.ko 2>/dev/null || true\n"
             "fi\n"
+            "if [ -f /etc/spx-sensors/modules/ra9530-charger.ko ]; then\n"
+            "    insmod /etc/spx-sensors/modules/ra9530-charger.ko 2>/dev/null || true\n"
+            "fi\n"
             "if [ -x /bin/a51-als-feeder ]; then\n"
             "    /bin/a51-als-feeder > /logs/a51-als-feeder.txt 2>&1 &\n"
             "fi\n"
@@ -672,13 +711,31 @@ esac
         )
         os.chmod(sb, 0o755)
         print("Patched bin/spx-sensors-boot for Book S SLPI + QCOM_FASTRPC + ALS bridge")
+    lid_overlay = WORK / "out/power/a51-lid-overlay.apk"
+    if lid_overlay.is_file():
+        lid_overlay_dst = root / "etc/spx-sensors/userspace/a51-lid-overlay.apk"
+        lid_overlay_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(lid_overlay, lid_overlay_dst)
+        print("Installed etc/spx-sensors/userspace/a51-lid-overlay.apk (config_lidControlsSleep=true)")
+
     ss = root / "bin/spx-sensors-stage"
     if ss.is_file():
         sst = ss.read_text().replace("microsoft,surface-pro-x", "xiaomi,book-12.4")
         sst = sst.replace('    ln -s /sys/devices/soc0 "$source/rpc-root/socinfo"\n', "")
+        ovl_anchor = 'chmod 644 "$vendor/overlay/spx-sensors-overlay.apk"'
+        if lid_overlay.is_file() and ovl_anchor in sst and "a51-lid-overlay.apk" not in sst:
+            sst = sst.replace(
+                ovl_anchor,
+                ovl_anchor
+                + '\nif [ -f "$source/userspace/a51-lid-overlay.apk" ]; then\n'
+                + '    cp "$source/userspace/a51-lid-overlay.apk" "$vendor/overlay/a51-lid-overlay.apk"\n'
+                + '    chmod 644 "$vendor/overlay/a51-lid-overlay.apk"\n'
+                + 'fi',
+                1,
+            )
         ss.write_text(sst)
         os.chmod(ss, 0o755)
-        print("Patched bin/spx-sensors-stage for Book S (with real socinfo dir)")
+        print("Patched bin/spx-sensors-stage for Book S (with real socinfo dir + a51-lid-overlay.apk)")
 
     # 3g. Adapt bin/video-decoder-lab-start for Book S EL2 + native venus-sq2 DT node
     vds = root / "bin/video-decoder-lab-start"
@@ -692,9 +749,175 @@ esac
             '    modprobe sq2_fw_overlay allow=1\n'
             'fi',
         )
+        vt = vt.replace(
+            'modprobe venus-dec\n',
+            'modprobe venus-dec\nmodprobe venus-enc || true\n',
+        )
         vds.write_text(vt)
         os.chmod(vds, 0o755)
+        subprocess.run(["sh", "-n", str(vds)], check=True)
         print(f"Patched bin/video-decoder-lab-start for Book S EL2 ({krel})")
+
+    # 3g1. Stage Codec2 AIDL hardware video encoder (sq2-c2-enc-service) if built
+    c2_enc_bin = WORK / "out/venus/sq2-c2-enc-service"
+    if c2_enc_bin.is_file():
+        import xml.etree.ElementTree as _ET
+
+        def _rewrite_sha256sums(sums_path: Path, updates: dict[str, bytes]) -> None:
+            if not sums_path.is_file():
+                return
+            lines = []
+            seen = set()
+            for line in sums_path.read_text().splitlines():
+                parts = line.split(None, 1)
+                if len(parts) == 2 and parts[1] in updates:
+                    lines.append(f"{hashlib.sha256(updates[parts[1]]).hexdigest()}  {parts[1]}")
+                    seen.add(parts[1])
+                elif line.strip():
+                    lines.append(line)
+            for name in sorted(updates):
+                if name not in seen:
+                    lines.append(f"{hashlib.sha256(updates[name]).hexdigest()}  {name}")
+            sums_path.write_text("\n".join(lines) + "\n")
+
+        venus_enc_ko = WORK / "out/venus/venus-enc.ko"
+        vid_nat_dir = root / "etc/sq2-video-native"
+        if venus_enc_ko.is_file() and vid_nat_dir.is_dir():
+            shutil.copy2(venus_enc_ko, vid_nat_dir / "venus-enc.ko")
+            _rewrite_sha256sums(vid_nat_dir / "SHA256SUMS", {"venus-enc.ko": venus_enc_ko.read_bytes()})
+
+        c2_enc_dir = root / "etc/sq2-c2-enc"
+        c2_enc_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(c2_enc_bin, c2_enc_dir / "sq2-c2-enc-service")
+        os.chmod(c2_enc_dir / "sq2-c2-enc-service", 0o755)
+        default_c2_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<MediaCodecs>\n"
+            "    <Encoders>\n"
+            '        <MediaCodec name="c2.sq2.avc.encoder" type="video/avc" rank="100">\n'
+            '            <Limit name="size" min="96x96" max="4096x4096" />\n'
+            '            <Limit name="alignment" value="2x2" />\n'
+            '            <Limit name="block-size" value="16x16" />\n'
+            '            <Limit name="frame-rate" range="1-120" />\n'
+            '            <Limit name="bitrate" range="32000-160000000" />\n'
+            '            <Limit name="concurrent-instances" max="16" />\n'
+            '            <Feature name="bitrate-modes" value="CBR" />\n'
+            "        </MediaCodec>\n"
+            '        <MediaCodec name="c2.sq2.hevc.encoder" type="video/hevc" rank="100">\n'
+            '            <Limit name="size" min="96x96" max="4096x4096" />\n'
+            '            <Limit name="alignment" value="2x2" />\n'
+            '            <Limit name="block-size" value="16x16" />\n'
+            '            <Limit name="frame-rate" range="1-120" />\n'
+            '            <Limit name="bitrate" range="32000-160000000" />\n'
+            '            <Limit name="concurrent-instances" max="16" />\n'
+            '            <Feature name="bitrate-modes" value="CBR" />\n'
+            "        </MediaCodec>\n"
+            '        <MediaCodec name="c2.sq2.vp8.encoder" type="video/x-vnd.on2.vp8" rank="100">\n'
+            '            <Limit name="size" min="96x96" max="4096x4096" />\n'
+            '            <Limit name="alignment" value="2x2" />\n'
+            '            <Limit name="block-size" value="16x16" />\n'
+            '            <Limit name="frame-rate" range="1-120" />\n'
+            '            <Limit name="bitrate" range="32000-100000000" />\n'
+            '            <Limit name="concurrent-instances" max="16" />\n'
+            '            <Feature name="bitrate-modes" value="CBR" />\n'
+            "        </MediaCodec>\n"
+            "    </Encoders>\n"
+            "</MediaCodecs>\n"
+        )
+        (c2_enc_dir / "media_codecs_sq2_c2_enc.xml").write_text(default_c2_xml)
+        os.chmod(c2_enc_dir / "media_codecs_sq2_c2_enc.xml", 0o644)
+
+        hamoa_xml = root / "etc/sq2-hidl/media_codecs_hamoa.xml"
+        if hamoa_xml.is_file():
+            xml_root = _ET.fromstring(hamoa_xml.read_bytes())
+            if not any(n.get("href") == "media_codecs_sq2_c2_enc.xml" for n in xml_root.findall("./Include")):
+                _ET.SubElement(xml_root, "Include", href="media_codecs_sq2_c2_enc.xml")
+            hamoa_bytes = _ET.tostring(xml_root, encoding="utf-8", xml_declaration=True)
+            hamoa_xml.write_bytes(hamoa_bytes)
+            _rewrite_sha256sums(root / "etc/sq2-hidl/SHA256SUMS", {"media_codecs_hamoa.xml": hamoa_bytes})
+
+        # Android's Codec2InfoBuilder filters out non-AVC vendor C2 codecs (HEVC/VP8)
+        # when debug.stagefright.ccodec=1; set =4 so all c2.sq2.* encoders are exposed.
+        gb_prop = root / "etc/googlebook-security/build.prop"
+        if gb_prop.is_file():
+            ptxt = gb_prop.read_text()
+            if "debug.stagefright.ccodec=1" in ptxt:
+                gb_prop.write_text(ptxt.replace("debug.stagefright.ccodec=1", "debug.stagefright.ccodec=4"))
+                print("Patched etc/googlebook-security/build.prop: debug.stagefright.ccodec=1 -> 4 (enable HEVC/VP8 C2 encoders)")
+
+        hidl_stage = root / "bin/quest2-hidl-stage"
+        if hidl_stage.is_file():
+            hst = hidl_stage.read_text()
+            if "/etc/sq2-c2-enc/sq2-c2-enc-service" not in hst:
+                c2_anchor = "echo QUEST2_HIDL_STAGED"
+                assert hst.count(c2_anchor) == 1, "Unexpected quest2-hidl-stage anchor"
+                c2_stage_block = (
+                    "cp /etc/sq2-c2-enc/sq2-c2-enc-service /newroot/vendor/bin/hw/vendor.qti.media.c2@1.0-service\n"
+                    "chmod 755 /newroot/vendor/bin/hw/vendor.qti.media.c2@1.0-service\n"
+                    "cp /etc/sq2-c2-enc/media_codecs_sq2_c2_enc.xml /newroot/vendor/etc/media_codecs_sq2_c2_enc.xml\n"
+                    "cat > /newroot/vendor/etc/init/sq2-c2-enc-labels.rc <<'RC'\n"
+                    "on post-fs\n"
+                    "    restorecon /vendor/bin/hw/vendor.qti.media.c2@1.0-service\n"
+                    "    restorecon /vendor/bin/hw/vendor.qti.hardware.display.allocator-service\n"
+                    "    restorecon /vendor/etc/media_codecs_sq2_c2_enc.xml\n"
+                    "RC\n"
+                    "echo QUEST2_HIDL_STAGED"
+                )
+                hst = hst.replace(c2_anchor, c2_stage_block, 1)
+                hidl_stage.write_text(hst)
+                os.chmod(hidl_stage, 0o755)
+                subprocess.run(["sh", "-n", str(hidl_stage)], check=True)
+
+        vrfb = root / "bin/video-runtime-framework-boot"
+        if vrfb.is_file():
+            vbt = vrfb.read_text()
+            if "media_codecs_sq2_c2_enc.xml.next" not in vbt:
+                omx_anchor = "setprop ctl.start sq2-omx\nANDROID"
+                assert vbt.count(omx_anchor) == 1, "Unexpected video-runtime-framework-boot anchor"
+                enc_cmds = (
+                    "/vendor/bin/hw/vendor.qti.media.c2@1.0-service --print-capabilities-xml > /vendor/etc/media_codecs_sq2_c2_enc.xml.next\n"
+                    "mv /vendor/etc/media_codecs_sq2_c2_enc.xml.next /vendor/etc/media_codecs_sq2_c2_enc.xml\n"
+                    "restorecon /vendor/etc/media_codecs_sq2_c2_enc.xml || true\n"
+                    "echo '=== SQ2_C2_ENC_XML ==='\n"
+                    "cat /vendor/etc/media_codecs_sq2_c2_enc.xml || true\n"
+                    "setprop ctl.stop vendor-qti-media-c2-hal-1-0\n"
+                    "for _i in 1 2 3 4 5 6 7 8 9 10; do\n"
+                    '  [ "$(getprop init.svc.vendor-qti-media-c2-hal-1-0)" = stopped ] && break\n'
+                    "  sleep 1\n"
+                    "done\n"
+                    "setprop ctl.start vendor-qti-media-c2-hal-1-0\n"
+                    "setprop ctl.start sq2-omx\nANDROID"
+                )
+                vbt = vbt.replace(omx_anchor, enc_cmds, 1)
+                restart_anchor = "timeout 5 nsenter -t 1 -m -r -- /system/bin/setprop ctl.restart media"
+                if restart_anchor in vbt:
+                    wait_c2 = (
+                        "for n in $(seq 1 30); do\n"
+                        ' [ "$(timeout 3 nsenter -t 1 -m -r -- /system/bin/getprop init.svc.vendor-qti-media-c2-hal-1-0)" = running ] || { sleep 1; continue; }\n'
+                        ' timeout 3 nsenter -t 1 -m -r -- /system/bin/service check android.hardware.media.c2.IComponentStore/default 2>/dev/null | grep -vq "not found" && break\n'
+                        " sleep 1\n"
+                        "done\n"
+                        "timeout 5 nsenter -t 1 -m -r -- /system/bin/setprop ctl.stop media.codeclist.generator || true\n"
+                        "for n in $(seq 1 10); do\n"
+                        ' [ "$(timeout 3 nsenter -t 1 -m -r -- /system/bin/getprop init.svc.media.codeclist.generator)" != running ] && break\n'
+                        " sleep 1\n"
+                        "done\n"
+                        + restart_anchor
+                        + "\nsleep 3\n"
+                        + "if ! timeout 5 nsenter -t 1 -m -r -- /system/bin/dumpsys media.player 2>/dev/null | grep -q 'c2\\.sq2\\.avc\\.encoder'; then\n"
+                        + " timeout 5 nsenter -t 1 -m -r -- /system/bin/setprop ctl.stop media.codeclist.generator || true\n"
+                        + " sleep 1\n"
+                        + " " + restart_anchor + "\n"
+                        + " sleep 3\n"
+                        + "fi\n"
+                        + "echo '=== DUMPSYS_MEDIA_CODECS ==='\n"
+                        + "timeout 5 nsenter -t 1 -m -r -- /system/bin/dumpsys media.player 2>/dev/null | grep -iE 'c2\\.sq2|OMX\\.qcom' || true"
+                    )
+                    vbt = vbt.replace(restart_anchor, wait_c2, 1)
+                vrfb.write_text(vbt)
+                os.chmod(vrfb, 0o755)
+                subprocess.run(["sh", "-n", str(vrfb)], check=True)
+        print("Installed Codec2 AIDL hardware video encoder (sq2-c2-enc-service) + XML + boot hooks")
 
     # 3h. Adapt bin/el2-rmtfs-start so Book S modem firmware name (qcmpss8180_nm.mbn) is accepted
     ers = root / "bin/el2-rmtfs-start"
@@ -835,13 +1058,16 @@ esac
     )
     if old_fail in init_s:
         init_s = init_s.replace(old_fail, new_fail)
-    spx_typec_early = (
+    spx_typec_early_candidates = (
         "    insmod /etc/spx-typec/phy-spx-qmp-combo.ko >> /logs/spx-typec.txt 2>&1 || fail image-usb-phy\n"
-        "    /bin/spx-typec-early >> /logs/spx-typec.txt 2>&1 || fail typec-early"
+        "    /bin/spx-typec-early >> /logs/spx-typec.txt 2>&1 || fail typec-early",
+        "    insmod /etc/spx-typec/phy-spx-qmp-combo.ko >> /logs/spx-typec.txt 2>&1 || fail image-usb-phy\n"
+        "    /bin/spx-typec-early >> /logs/spx-typec.txt 2>&1 || echo SPX_TYPEC_EARLY_FAILED_NONFATAL",
     )
-    assert spx_typec_early in init_s, "missing spx-typec-early block in /init"
+    matched_typec = next((c for c in spx_typec_early_candidates if c in init_s), None)
+    assert matched_typec is not None, "missing spx-typec-early block in /init"
     init_s = init_s.replace(
-        spx_typec_early,
+        matched_typec,
         "    for m in typec phy-qcom-qmp-combo phy-qcom-snps-femto-v2 qcom-refgen-regulator; do\n"
         "        modprobe \"$m\" >> /logs/module-load.txt 2>&1 || true\n"
         "    done",
@@ -901,6 +1127,18 @@ esac
     init_s = init_s.replace(
         handoff_line,
         "mkdir -p /media/esp/a51-logs 2>/dev/null || true\n"
+        "if [ -b /dev/block/zram0 ] || [ -b /dev/zram0 ]; then\n"
+        "  ZDEV=/dev/zram0; [ -b /dev/block/zram0 ] && ZDEV=/dev/block/zram0\n"
+        "  if ! grep -q zram0 /proc/swaps 2>/dev/null; then\n"
+        "    echo 1 > /sys/block/zram0/reset 2>/dev/null || true\n"
+        "    echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true\n"
+        "    MEM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)\n"
+        "    if [ \"${MEM_KB:-0}\" -gt 0 ] 2>/dev/null; then\n"
+        "      echo $((MEM_KB * 1024)) > /sys/block/zram0/disksize 2>/dev/null || true\n"
+        "      mkswap \"$ZDEV\" >/dev/null 2>&1 && swapon -p 100 \"$ZDEV\" 2>/dev/null || true\n"
+        "    fi\n"
+        "  fi\n"
+        "fi\n"
         "cp -a /logs/. /media/esp/a51-logs/ 2>/dev/null || true\n"
         "dmesg > /media/esp/a51-logs/dmesg-pre-android.txt 2>&1 || true\n"
         "sync\n"
@@ -918,6 +1156,7 @@ esac
         "for _d in /sys/bus/platform/devices/*.usb /sys/bus/platform/devices/xhci-hcd.*.auto /sys/bus/platform/devices/88e*.phy; do "
         "[ -w \"$_d/power/control\" ] && echo auto > \"$_d/power/control\" 2>/dev/null || true; done; "
         "[ -x /bin/a51-jack-watch ] && /bin/a51-jack-watch >/logs/a51-jack-watch.txt 2>&1 & "
+        "[ -x /bin/a51-lid-kbd-watch ] && /bin/a51-lid-kbd-watch >/logs/a51-lid-kbd-watch.txt 2>&1 & "
         "if [ -b /dev/block/by-name/A51SHARE ]; then "
         "SHARE_DEV=$(readlink -f /dev/block/by-name/A51SHARE); "
         "nsenter -t 1 -m -- /system/bin/mkdir -p /data/media/0/SharedWithWindows 2>/dev/null || true; "
@@ -989,7 +1228,8 @@ def patch_gpt_part4_name(img_path: Path, new_name: str = "A51ESP"):
 
 
 def main():
-    assert DONOR_IMG.is_file(), f"Missing {DONOR_IMG}"
+    if "--esp-only" not in sys.argv:
+        assert DONOR_IMG.is_file(), f"Missing {DONOR_IMG}"
     assert (KERNEL_OUT / "Image").is_file(), "Missing built a51 kernel Image"
     assert (KERNEL_OUT / "sc8180x-xiaomi-book-12.4.dtb").is_file(), "Missing a51 DTB"
     assert (GRUB_BLD / "grub-mkimage").is_file(), "Missing GRUB build"
@@ -1180,6 +1420,7 @@ def main():
 
     print("== 6. Copy to project artifacts/images/ and verify ==")
     dst_img = PROJ / "artifacts/images/a51-googlebookos-usb.img"
+    dst_img.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(OUT_IMG, dst_img)
     run(["python3", str(PROJ / "scripts/verify_image.py"), str(dst_img)])
     print("DONE:", dst_img)
